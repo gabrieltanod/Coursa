@@ -83,7 +83,10 @@ final class StatisticsViewModel: ObservableObject {
             .filter { $0.status == .completed }
             .sorted { $0.date > $1.date }
 
-        let cal = Calendar.current
+        // Monday-based weeks, like the plan (Calendar.current starts weeks on
+        // Sunday in some locales, so weekly stats didn't match the plan).
+        var cal = Calendar.current
+        cal.firstWeekday = 2
         let now = Date()
 
         // Week ranges
@@ -165,7 +168,8 @@ final class StatisticsViewModel: ObservableObject {
     }
     
     private func totalZone2SecondsForWeek(offset: Int) -> Int {
-        let calendar = Calendar.current
+        var calendar = Calendar.current
+        calendar.firstWeekday = 2 // Monday, like the plan
         let now = Date()
 
         guard let thisWeekInterval = calendar.dateInterval(of: .weekOfYear, for: now) else { return 0 }
