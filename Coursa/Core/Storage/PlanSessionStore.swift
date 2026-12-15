@@ -118,22 +118,43 @@ final class PlanSessionStore: ObservableObject {
         run.actual.elapsedSec = Int(summary.totalTime)
         run.actual.distanceKm = summary.totalDistance
         run.actual.avgHR = Int(summary.averageHeartRate)
-        run.actual.avgPaceSecPerKm = Int(summary.averagePace)
+        run.actual.avgPaceSecPerKm = Self.secondsPerKm(fromWatchPace: summary.averagePace)
         run.actual.zoneDuration = summary.zoneDuration
-        
-        // Update the date to reflect the actual start time
-        // Assuming 'now' is roughly when the run finished
-        run.date = Date().addingTimeInterval(-summary.totalTime)
+
+        // Date: use the real start time when the watch sends it. Older watch
+        // builds don't, and "now − duration" was wrong whenever the summary
+        // arrived late (it could move the run to another day or week), so in
+        // that case keep the scheduled date.
+        if let start = summary.startDate {
+            run.date = start
+        }
+
+        // Same summary delivered twice (e.g. retry, or legacy + new channel):
+        // nothing to do.
+        if run == plan.runs[index] {
+            print("[PlanSessionStore] Summary \(summary.id) already applied; ignoring duplicate")
+            return
+        }
 
         plan.runs[index] = run
+        plan.runs.sort { $0.date < $1.date }
 
         // Persist and publish so all views update
-        planStore.save(plan)
-        generatedPlan = plan
+        replacePlan(with: plan)
         print("[PlanSessionStore] ✅ Applied summary to run \(summary.id)")
     }
 }
 
+
+extension PlanSessionStore {
+    /// The watch reports average pace in **minutes** per km (e.g. 7.5);
+    /// `RunMetrics.avgPaceSecPerKm` is seconds per km (450). Storing the raw
+    /// value used to save 7 "sec/km".
+    static func secondsPerKm(fromWatchPace minutesPerKm: Double) -> Int? {
+        guard minutesPerKm.isFinite, minutesPerKm > 0 else { return nil }
+        return Int((minutesPerKm * 60).rounded())
+    }
+}
 
 #if DEBUG
 extension PlanSessionStore {

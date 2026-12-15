@@ -127,6 +127,9 @@ struct RunningSummary: Identifiable, Codable, Hashable, Sendable {
     var averageHeartRate: Double
     var averagePace: Double
     var zoneDuration: [Int: Double]
+    /// When the workout actually started (sent by the watch). Optional so
+    /// summaries from older watch builds still decode.
+    var startDate: Date? = nil
 }
 
 extension RunningSummary {
@@ -138,7 +141,8 @@ extension RunningSummary {
         self.totalTime = Double(metrics.elapsedSec ?? 0)
         self.totalDistance = metrics.distanceKm ?? 0
         self.averageHeartRate = Double(metrics.avgHR ?? 0)
-        self.averagePace = Double(metrics.avgPaceSecPerKm ?? 0)
+        // RunningSummary.averagePace is minutes per km (watch convention)
+        self.averagePace = Double(metrics.avgPaceSecPerKm ?? 0) / 60.0
         self.zoneDuration = metrics.zoneDuration
     }
 }

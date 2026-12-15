@@ -22,7 +22,11 @@ struct CoursaApp: App {
         let router = AppRouter()
         let planSession = PlanSessionStore()
         let planManager = PlanManager.shared
-        let syncService = SyncService(planSession: planSession)
+        // Use the one shared SyncService. Creating a second instance here made
+        // two objects compete to be WCSession's delegate; whichever was set
+        // last received watch summaries, so it only worked by accident.
+        let syncService = SyncService.shared
+        syncService.attach(planSession: planSession)
         
         _router = StateObject(wrappedValue: router)
         _planSession = StateObject(wrappedValue: planSession)

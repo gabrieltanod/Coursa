@@ -158,7 +158,6 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
     private var activationRetryCount: Int = 0
     private let maxActivationRetries: Int = 3
     private let activationRetryDelay: TimeInterval = 5.0
-    private var pendingSummary: RunningSummary?
 #endif
     
 #if os(iOS)
@@ -531,7 +530,7 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
         replyHandler(["status": "received"])
     }
     
-    // Receive application context
+    // Receive application context (older watch builds sent summaries this way)
     func session(
         _ session: WCSession,
         didReceiveApplicationContext applicationContext: [String: Any]
@@ -539,40 +538,47 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
         print("iOS: Received application context from watchOS")
         decodeAndStoreSummary(from: applicationContext)
     }
+
+    // Receive queued user info: the primary summary channel. Unlike
+    // application context (latest value wins), every transfer is delivered,
+    // in order, even after either app was terminated.
+    func session(
+        _ session: WCSession,
+        didReceiveUserInfo userInfo: [String: Any] = [:]
+    ) {
+        print("iOS: Received user info from watchOS")
+        decodeAndStoreSummary(from: userInfo)
+    }
 #endif
     
-    private func decodeAndStoreSummary(from dictionary: [String: Any]) {
-        print("📱 iOS: decodeAndStoreSummary received keys:", dictionary.keys)
-        
-        // MARK: - Decode ID
-        let idString: String = {
+    /// Builds a RunningSummary from a WatchConnectivity payload.
+    /// Returns nil when required fields (including the run id) are missing:
+    /// a summary with an invented id can never match a planned run.
+    static func decodeSummary(from dictionary: [String: Any]) -> RunningSummary? {
+        let idString: String? = {
             if let s = dictionary["id"] as? String { return s }
             if let uuid = dictionary["id"] as? UUID { return uuid.uuidString }
             if let nsuuid = dictionary["id"] as? NSUUID { return nsuuid.uuidString }
-            print("📱 iOS: ❗ id missing or wrong type, generating fallback UUID")
-            return UUID().uuidString
+            return nil
         }()
-        
-        // MARK: - Helper for converting to Double
+
         func toDouble(_ value: Any?) -> Double? {
             if let d = value as? Double { return d }
             if let n = value as? NSNumber { return n.doubleValue }
             if let s = value as? String { return Double(s) }
             return nil
         }
-        
-        // MARK: - Decode standard numeric fields
+
         guard
+            let id = idString,
             let totalTime = toDouble(dictionary["totalTime"]),
             let totalDistance = toDouble(dictionary["totalDistance"]),
             let averageHeartRate = toDouble(dictionary["averageHeartRate"]),
             let averagePace = toDouble(dictionary["averagePace"])
         else {
-            print("📱 iOS: ❌ Failed to decode numeric fields:", dictionary)
-            return
+            return nil
         }
-        
-        // MARK: - Decode zoneDuration safely
+
         var zoneDuration: [Int: Double] = [:]
         if let raw = dictionary["zoneDuration"] as? [String: Any] {
             for (k, v) in raw {
@@ -580,25 +586,54 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
                     zoneDuration[keyInt] = val
                 }
             }
-        } else {
-            print("📱 iOS: ⚠️ zoneDuration missing or unknown format")
         }
-        
         // Ensure all expected zones exist (1...5) even if missing
         for zone in 1...5 {
             zoneDuration[zone] = zoneDuration[zone] ?? 0
         }
-        
-        // MARK: - Build Summary
-        let summary = RunningSummary(
-            id: idString,
+
+        let startDate = toDouble(dictionary["startDate"])
+            .map { Date(timeIntervalSince1970: $0) }
+
+        return RunningSummary(
+            id: id,
             totalTime: totalTime,
             totalDistance: totalDistance,
             averageHeartRate: averageHeartRate,
             averagePace: averagePace,
-            zoneDuration: zoneDuration
+            zoneDuration: zoneDuration,
+            startDate: startDate
         )
-        
+    }
+
+    /// The dictionary the watch sends; inverse of `decodeSummary(from:)`.
+    static func encodeSummary(_ summary: RunningSummary) -> [String: Any] {
+        // WatchConnectivity needs String keys
+        let stringKeyZones = summary.zoneDuration.reduce(into: [String: Double]()) { result, pair in
+            result["\(pair.key)"] = pair.value
+        }
+        var data: [String: Any] = [
+            "type": "summary",
+            "id": summary.id,
+            "totalTime": summary.totalTime,
+            "totalDistance": summary.totalDistance,
+            "averageHeartRate": summary.averageHeartRate,
+            "averagePace": summary.averagePace,
+            "zoneDuration": stringKeyZones
+        ]
+        if let start = summary.startDate {
+            data["startDate"] = start.timeIntervalSince1970
+        }
+        return data
+    }
+
+    private func decodeAndStoreSummary(from dictionary: [String: Any]) {
+        print("📱 iOS: decodeAndStoreSummary received keys:", dictionary.keys)
+        guard let summary = Self.decodeSummary(from: dictionary) else {
+            print("📱 iOS: ❌ Failed to decode summary:", dictionary)
+            return
+        }
+
         // MARK: - Store + Apply
         DispatchQueue.main.async {
             self.summary = summary
@@ -682,80 +717,48 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
         sendSummaryData(summary: summary)
     }
     
+    private static let pendingSummariesKey = "coursa.watch.pendingSummaries"
+
     private func sendSummaryData(summary: RunningSummary) {
-        // Ensure session is activated
         guard session.activationState == .activated else {
-            let stateDescription: String
-            switch session.activationState {
-            case .notActivated: stateDescription = "notActivated"
-            case .inactive: stateDescription = "inactive"
-            case .activated: stateDescription = "activated"
-            @unknown default: stateDescription = "unknown(\(session.activationState.rawValue))"
-            }
-            print("watchOS: ❌ Cannot send summary - Session is not activated. Current state: \(stateDescription)")
-            print("watchOS: Queueing summary for later...")
-            pendingSummary = summary
+            print("watchOS: Session not activated (state \(session.activationState.rawValue)). Saving summary to send later.")
+            Self.persistPending(summary)
             return
         }
-        
-        // Convert zone keys to strings for WatchConnectivity
-        let stringKeyZones = summary.zoneDuration.reduce(into: [String: Double]()) { result, pair in
-            result["\(pair.key)"] = pair.value
-        }
-        
-        // Prepare dictionary
-        let data: [String: Any] = [
-            "id": summary.id,
-            "totalTime": summary.totalTime,
-            "totalDistance": summary.totalDistance,
-            "averageHeartRate": summary.averageHeartRate,
-            "averagePace": summary.averagePace,
-            "zoneDuration": stringKeyZones
-        ]
-        
-        print("watchOS: Attempting to send summary (activationState: activated, isReachable: \(session.isReachable))")
-        
-        // Use updateApplicationContext (works even when iOS is not reachable)
-        do {
-            try session.updateApplicationContext(data)
-            print("watchOS: ✅ Successfully sent summary via updateApplicationContext")
-            print("watchOS: sending summary data types:", summary.id, type(of: summary.id), type(of: summary.zoneDuration))
-        } catch {
-            print("watchOS: ❌ Error updating application context: \(error.localizedDescription)")
-            
-            // Fallback with sendMessage if reachable
-            if session.isReachable {
-                print("watchOS: Trying sendMessage as fallback...")
-                session.sendMessage(
-                    data,
-                    replyHandler: { reply in
-                        print("watchOS: ✅ Message sent successfully via sendMessage. Reply: \(reply)")
-                    },
-                    errorHandler: { error in
-                        print("watchOS: ❌ Error sending message: \(error.localizedDescription)")
-                        print("watchOS: Queueing summary for retry...")
-                        self.pendingSummary = summary
-                    }
-                )
-            } else {
-                print("watchOS: Session is not reachable. Queueing summary for later...")
-                pendingSummary = summary
-            }
+
+        // transferUserInfo is queued by the system and delivered even if the
+        // iPhone is unreachable or either app is terminated. Application
+        // context only keeps the latest value, so two runs finished offline
+        // used to lose the first one.
+        let data = Self.encodeSummary(summary)
+        session.transferUserInfo(data)
+        print("watchOS: ✅ Summary queued via transferUserInfo (reachable: \(session.isReachable))")
+    }
+
+    /// Summaries that couldn't be queued yet survive an app restart.
+    private static func persistPending(_ summary: RunningSummary) {
+        var pending = loadPending()
+        pending.removeAll { $0.id == summary.id }
+        pending.append(summary)
+        if let data = try? JSONEncoder().encode(pending) {
+            UserDefaults.standard.set(data, forKey: pendingSummariesKey)
         }
     }
-    
+
+    private static func loadPending() -> [RunningSummary] {
+        guard let data = UserDefaults.standard.data(forKey: pendingSummariesKey),
+              let list = try? JSONDecoder().decode([RunningSummary].self, from: data)
+        else { return [] }
+        return list
+    }
+
     private func sendPendingSummaryIfNeeded() {
-        guard let pending = pendingSummary,
-              session.activationState == .activated
-        else {
-            return
-        }
-        
-        print(
-            "watchOS: Sending pending summary now that session is activated..."
-        )
-        pendingSummary = nil
-        sendSummaryData(summary: pending)
+        guard session.activationState == .activated else { return }
+        let pending = Self.loadPending()
+        guard !pending.isEmpty else { return }
+        print("watchOS: Sending \(pending.count) pending summary(ies) now that session is activated...")
+        UserDefaults.standard.removeObject(forKey: Self.pendingSummariesKey)
+        pending.forEach { sendSummaryData(summary: $0) }
     }
 #endif
     

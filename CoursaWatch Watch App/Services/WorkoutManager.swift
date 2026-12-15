@@ -115,6 +115,11 @@ class WorkoutManager: NSObject, ObservableObject{
             self.currentRunId = UUID().uuidString
         }
         
+        // Clear everything left over from the previous workout. Zone time,
+        // averages and the last HR sample date used to carry over, so a second
+        // run in the same app session inherited the first run's zone time.
+        resetMetricsForNewWorkout()
+
         self.isRunning = true
         //        isWorkoutActive = true
         
@@ -206,7 +211,8 @@ class WorkoutManager: NSObject, ObservableObject{
             totalDistance: self.distance,
             averageHeartRate: self.averageHeartRate,
             averagePace: self.averagePace,
-            zoneDuration: zoneDurationTracker
+            zoneDuration: zoneDurationTracker,
+            startDate: self.workoutStartDate
         )
         
         print("Watch: 📤 Sending summary to iOS...")
@@ -230,6 +236,24 @@ class WorkoutManager: NSObject, ObservableObject{
         let _ = stopWorkoutAndReturnSummary()
     }
     
+    /// Resets every per-workout metric. Does NOT touch `currentRunId`, which
+    /// is set (from the plan) before the workout starts.
+    func resetMetricsForNewWorkout() {
+        heartRate = 0
+        distance = 0
+        pace = 0
+        elevation = 0
+        averagePace = 0
+        averageHeartRate = 0
+        elevationGain = 0
+        lastAltitude = 0
+        currentZone = 1
+        zoneDurationTracker = [1: 0, 2: 0, 3: 0, 4: 0, 5: 0]
+        lastSampleDate = nil
+        hapticTimer?.invalidate()
+        hapticTimer = nil
+    }
+
     private func resetWorkoutData() {
         DispatchQueue.main.async {
             self.heartRate = 0
