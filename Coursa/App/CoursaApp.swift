@@ -16,6 +16,7 @@ struct CoursaApp: App {
     // Watch Connectivity
     @StateObject private var syncService = SyncService.shared
     @StateObject private var planManager: PlanManager
+    @Environment(\.scenePhase) private var scenePhase
     
     
     init() {
@@ -49,6 +50,11 @@ struct CoursaApp: App {
                 .onAppear {
                     print("📱 App: Attaching PlanSessionStore to SyncService")
                     SyncService.shared.attach(planSession: planSession)
+                }
+                .onChange(of: scenePhase) { phase in
+                    // Complete runs whose watch summary got lost, from Health.
+                    guard phase == .active else { return }
+                    Task { await WorkoutRecovery.recoverMissedRuns(planSession: planSession) }
                 }
         }
     }

@@ -25,6 +25,9 @@ class HealthKitManager: NSObject, ObservableObject {
             HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning)!,
             HKObjectType.quantityType(forIdentifier: .runningSpeed)!,
             HKObjectType.activitySummaryType(),
+            // Read back the watch's workouts to recover runs whose summary
+            // never reached the phone (WorkoutRecovery).
+            HKObjectType.workoutType(),
         ]
         
         healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { success, error in

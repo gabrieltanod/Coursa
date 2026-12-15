@@ -152,6 +152,23 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
     private var pendingOpenPlanDetailsCommand: RunningPlan?
 #endif
     
+#if os(iOS)
+    private var scheduleCancellable: AnyCancellable?
+    private var pendingSchedule: [String: Any]?
+    private var lastSentSchedule: [RunningPlan]?
+#endif
+
+#if os(watchOS)
+    /// Next planned runs from the phone (kept across launches).
+    @Published var schedule: [RunningPlan] = []
+    /// Runs finished on this watch, so they stop showing as today's run.
+    @Published var completedRunIDs: Set<String> = []
+    static let scheduleKey = "coursa.watch.schedule"
+    static let lastPlanKey = "coursa.watch.lastPlan"
+    static let completedKey = "coursa.watch.completedRunIDs"
+    private var scheduleSentAt: Date = .distantPast
+#endif
+
 #if os(watchOS)
     @Published var isActivationInProgress: Bool = false
     private var activationRetryTimer: Timer?
@@ -177,6 +194,7 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
         super.init()
         self.session = session
         self.session.delegate = self
+        restorePersistedPlans()
         print("watchOS: SyncService initialized")
         self.connect()
     }
@@ -188,6 +206,55 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
             "iOS: attaching PlanSessionStore (\(Unmanaged.passUnretained(planSession).toOpaque())) to SyncService (\(Unmanaged.passUnretained(self).toOpaque()))"
         )
         self.planSession = planSession
+        // Keep the watch's list of upcoming runs current whenever the plan
+        // changes (generation, adjustment, run completed, schedule change).
+        scheduleCancellable = planSession.$generatedPlan
+            .debounce(for: .seconds(1), scheduler: RunLoop.main)
+            .sink { [weak self] plan in self?.sendSchedule(for: plan) }
+    }
+
+    /// The next planned runs, as the watch needs them.
+    static func scheduleRuns(
+        from plan: GeneratedPlan, onboarding: OnboardingData?, now: Date = Date(), limit: Int = 10
+    ) -> [RunningPlan] {
+        let today = Calendar.current.startOfDay(for: now)
+        let recPace = PaceRecommendationHelper.calculateRecommendedPace(plan: plan, onboarding: onboarding)
+        let maxHR = onboarding.map { TRIMP.maxHeartRate(fromAge: $0.personalInfo.age) }
+        return plan.runs
+            .filter { $0.status == .planned && $0.date >= today }
+            .sorted { $0.date < $1.date }
+            .prefix(limit)
+            .map { run in
+                var r = RunningPlan(from: run, recPace: recPace)
+                r.userMaxHR = maxHR
+                return r
+            }
+    }
+
+    func sendSchedule(for plan: GeneratedPlan?) {
+        guard let plan else { return }
+        let runs = Self.scheduleRuns(from: plan, onboarding: OnboardingStore.load())
+        guard runs != lastSentSchedule, let payload = WatchSchedule.encode(runs) else { return }
+        guard session.activationState == .activated else {
+            pendingSchedule = payload
+            return
+        }
+        guard session.isPaired, session.isWatchAppInstalled else { return }
+        // Only the newest list matters: drop older ones still queued.
+        for transfer in session.outstandingUserInfoTransfers
+        where transfer.userInfo["type"] as? String == WatchSchedule.type {
+            transfer.cancel()
+        }
+        session.transferUserInfo(payload)
+        lastSentSchedule = runs
+        pendingSchedule = nil
+        print("iOS: 📅 Sent \(runs.count) upcoming runs to the watch")
+    }
+
+    private func sendPendingScheduleIfNeeded() {
+        guard let payload = pendingSchedule, session.isPaired, session.isWatchAppInstalled else { return }
+        session.transferUserInfo(payload)
+        pendingSchedule = nil
     }
 #endif
     
@@ -404,6 +471,7 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
                 
                 self.sendPendingRunningPlanIfNeeded()
                 self.sendPendingStartCommandIfNeeded()
+                self.sendPendingScheduleIfNeeded()
 #endif
 #if os(watchOS)
                 print("watchOS: ✅ WCSession activated successfully")
@@ -420,6 +488,8 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
                 self.activationRetryCount = 0
                 // Send any pending summary now that session is activated
                 self.sendPendingSummaryIfNeeded()
+                // Pick up the last plan the phone sent while we weren't running
+                self.restoreFromReceivedContext()
 #endif
             } else {
                 self.isSessionActivated = false
@@ -703,6 +773,9 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
         DispatchQueue.main.async {
             self.plan = decodedPlan
 #if os(watchOS)
+            if let data = try? JSONEncoder().encode(decodedPlan) {
+                UserDefaults.standard.set(data, forKey: Self.lastPlanKey)
+            }
             print(
                 "watchOS: Successfully decoded and stored PlanTest. Name: \(decodedPlan.name), Target Distance: \(decodedPlan.targetDistance)km"
             )
@@ -714,6 +787,7 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
     
 #if os(watchOS)
     func sendSummaryToiOS(summary: RunningSummary) {
+        markRunCompleted(summary.id)
         sendSummaryData(summary: summary)
     }
     
@@ -1000,7 +1074,72 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
     }
     
     
+    // MARK: - Receive queued user info (upcoming runs)
+    func session(
+        _ session: WCSession,
+        didReceiveUserInfo userInfo: [String : Any]
+    ) {
+        print("watchOS: 📩 Received user info from iOS")
+        handleIncomingData(userInfo)
+    }
+
+    /// The application context survives app launches: read the last plan
+    /// from it, but never act on an old command (it could start a workout).
+    func restoreFromReceivedContext() {
+        let context = session.receivedApplicationContext
+        guard !context.isEmpty, context["command"] == nil else { return }
+        handleIncomingData(context)
+    }
+
+    private func restorePersistedPlans() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.scheduleKey),
+           let runs = try? JSONDecoder().decode([RunningPlan].self, from: data) {
+            schedule = runs
+        }
+        if let data = defaults.data(forKey: Self.lastPlanKey),
+           let saved = try? JSONDecoder().decode(RunningPlan.self, from: data) {
+            plan = saved
+        }
+        completedRunIDs = Set(defaults.stringArray(forKey: Self.completedKey) ?? [])
+    }
+
+    private func storeSchedule(_ runs: [RunningPlan], sentAt: Date) {
+        guard sentAt >= scheduleSentAt else { return }  // older list arrived late
+        scheduleSentAt = sentAt
+        DispatchQueue.main.async {
+            self.schedule = runs
+            if let data = try? JSONEncoder().encode(runs) {
+                UserDefaults.standard.set(data, forKey: Self.scheduleKey)
+            }
+        }
+    }
+
+    func markRunCompleted(_ id: String) {
+        DispatchQueue.main.async {
+            self.completedRunIDs.insert(id)
+            // keep it small: only ids still in the schedule (+ this one)
+            let keep = Set(self.schedule.map(\.id)).union([id])
+            self.completedRunIDs.formIntersection(keep)
+            UserDefaults.standard.set(Array(self.completedRunIDs), forKey: Self.completedKey)
+        }
+    }
+
+    /// Today's run and the next ones, for the watch home screen.
+    var todayPlan: RunningPlan? {
+        WatchSchedule.todayPlan(direct: plan, schedule: schedule, completed: completedRunIDs)
+    }
+
+    var upcomingPlans: [RunningPlan] {
+        WatchSchedule.upcoming(schedule: schedule, completed: completedRunIDs, excluding: todayPlan?.id)
+    }
+
     private func handleIncomingData(_ data: [String: Any]) {
+
+        if let received = WatchSchedule.decode(data) {
+            storeSchedule(received.runs, sentAt: received.sentAt)
+            return
+        }
         
         // 1. Check for Commands
         if let command = data["command"] as? String {

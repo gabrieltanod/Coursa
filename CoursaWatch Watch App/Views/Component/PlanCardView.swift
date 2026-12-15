@@ -11,14 +11,21 @@ enum RunningType: String, CaseIterable, Codable {
     case easyRun
     case mafTraining
     case longRun
+    case tempo
+    case intervals
     
     var displayName: String {
         switch self {
         case .easyRun: return "Easy Run"
         case .mafTraining: return "MAF Training"
         case .longRun: return "Long Run"
+        case .tempo: return "Tempo Run"
+        case .intervals: return "Interval Run"
         }
     }
+
+    /// Hard sessions are prescribed by time, not distance.
+    var isQuality: Bool { self == .tempo || self == .intervals }
     
     var displayGradient: LinearGradient {
         let colors: [Color]
@@ -29,6 +36,10 @@ enum RunningType: String, CaseIterable, Codable {
             colors = [Color("maf1"), Color("maf2")]
         case .longRun:
             colors = [Color("lr1"), Color("lr2")]
+        case .tempo:
+            colors = [Color("accentSecondary"), Color("wod3-2")]
+        case .intervals:
+            colors = [Color("wod3-1"), Color("wod3-2")]
         }
           
         return LinearGradient(
@@ -46,6 +57,7 @@ enum RunningType: String, CaseIterable, Codable {
         case .easyRun: return "er3"
         case .mafTraining: return "maf3"
         case .longRun: return "lr3"
+        case .tempo, .intervals: return "destructive"
         }
     }
     
@@ -54,6 +66,8 @@ enum RunningType: String, CaseIterable, Codable {
         case .easy: self = .easyRun
         case .maf: self = .mafTraining
         case .long: self = .longRun
+        case .tempo: self = .tempo
+        case .intervals: self = .intervals
         default: self = .easyRun
         }
     }
@@ -69,9 +83,11 @@ struct PlanCardView: View {
     
     var primaryTagText: String {
         switch runningType {
-        case .mafTraining:
+        case .mafTraining, .tempo, .intervals:
             return "\((formattedDurationText ?? "0 MIN"))"
         case .easyRun, .longRun:
+            // No distance yet → show the duration instead of "0KM".
+            if (plan.targetDistance ?? 0) <= 0, let duration = formattedDurationText { return duration }
             return "\(formattedTargetDistance)KM"
         }
     }
@@ -116,7 +132,9 @@ struct PlanCardView: View {
     }
     
     var formattedTargetDistance: String {
-        return String(format: "%.0f", plan.targetDistance ?? 0)
+        // One decimal under 10 km (4.5 km, not "5"), whole km above.
+        let km = plan.targetDistance ?? 0
+        return km < 10 ? String(format: "%.1f", km) : String(format: "%.0f", km)
     }
     
     private var formattedDurationText: String? {

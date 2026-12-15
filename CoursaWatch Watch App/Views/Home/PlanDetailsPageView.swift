@@ -55,6 +55,9 @@ struct PlanDetailsPageView: View {
                 VStack{
                     Button(action: {
                         workoutManager.currentRunId = plan.id
+                        // Started on the watch (maybe without the phone):
+                        // this plan drives zone alerts and the summary.
+                        workoutManager.currentPlan = plan
                         workoutManager.startCountdown()
                     }) {
                         Text("Start")

@@ -277,3 +277,56 @@ extension GeneratedPlan {
         return (copy, changed)
     }
 }
+
+// MARK: - Upcoming runs on the watch
+
+/// The phone sends the next planned runs to the watch so it can show today's
+/// run (and start it) without the phone nearby. Shared by both apps.
+enum WatchSchedule {
+    static let type = "schedule"
+
+    static func encode(_ runs: [RunningPlan], sentAt: Date = Date()) -> [String: Any]? {
+        guard let data = try? JSONEncoder().encode(runs) else { return nil }
+        return ["type": type, "runs": data, "sentAt": sentAt.timeIntervalSince1970]
+    }
+
+    static func decode(_ dictionary: [String: Any]) -> (runs: [RunningPlan], sentAt: Date)? {
+        guard dictionary["type"] as? String == type,
+              let data = dictionary["runs"] as? Data,
+              let runs = try? JSONDecoder().decode([RunningPlan].self, from: data)
+        else { return nil }
+        let sentAt = (dictionary["sentAt"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? .distantPast
+        return (runs, sentAt)
+    }
+
+    /// The run to show as today's: the one the phone sent directly (it was
+    /// opened/started there) when it's for today or later and nothing is
+    /// scheduled today; otherwise the first not-yet-done run dated today.
+    static func todayPlan(
+        direct: RunningPlan?, schedule: [RunningPlan], completed: Set<String>,
+        now: Date = Date(), calendar: Calendar = .current
+    ) -> RunningPlan? {
+        let today = calendar.startOfDay(for: now)
+        let scheduledToday = schedule
+            .filter { calendar.isDate($0.date, inSameDayAs: now) && !completed.contains($0.id) }
+            .sorted { $0.date < $1.date }
+            .first
+        if let direct, !completed.contains(direct.id), direct.date >= today,
+           calendar.isDate(direct.date, inSameDayAs: now) || scheduledToday == nil {
+            return direct
+        }
+        return scheduledToday
+    }
+
+    /// The next few runs after today.
+    static func upcoming(
+        schedule: [RunningPlan], completed: Set<String>, excluding todayID: String?,
+        now: Date = Date(), limit: Int = 3, calendar: Calendar = .current
+    ) -> [RunningPlan] {
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        return Array(schedule
+            .filter { $0.date >= tomorrow && !completed.contains($0.id) && $0.id != todayID }
+            .sorted { $0.date < $1.date }
+            .prefix(limit))
+    }
+}

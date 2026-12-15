@@ -44,11 +44,22 @@ struct HomePageView: View {
                                 .font(.custom("Helvetica Neue", size: 13))
                                 .padding(.bottom, 4)
                             
-                            if let plan = syncService.plan {
+                            if let plan = syncService.todayPlan {
                                 NavigationLink(value: NavigationRoute.workoutDetail(plan)) {
                                     PlanCardView(plan: plan)
                                 }
                                 .buttonStyle(.plain)
+                            } else if !syncService.schedule.isEmpty {
+                                // The phone sent a schedule and nothing is due today.
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Rest day")
+                                        .font(.helveticaNeue(size: 17, weight: .bold))
+                                        .foregroundColor(Color("primary"))
+                                    Text("Recovery is training too.")
+                                        .font(.footnote)
+                                        .foregroundColor(.gray)
+                                }
+                                .padding(.bottom, 8)
                             } else {
                                 Text("No running plan available")
                                     .font(.footnote)
@@ -59,6 +70,20 @@ struct HomePageView: View {
                                 Text("UPCOMING PLAN")
                                     .font(.custom("Helvetica Neue", size: 13))
                                     .padding(.bottom, 4)
+
+                                if syncService.upcomingPlans.isEmpty {
+                                    Text("Open Coursa on your iPhone to sync your plan")
+                                        .font(.footnote)
+                                        .foregroundColor(.gray)
+                                } else {
+                                    ForEach(syncService.upcomingPlans) { upcoming in
+                                        NavigationLink(value: NavigationRoute.workoutDetail(upcoming)) {
+                                            PlanCardView(plan: upcoming)
+                                                .opacity(0.85)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                             }
                             .padding(.bottom, 40)
                             .frame(maxWidth: .infinity, alignment: .leading)
