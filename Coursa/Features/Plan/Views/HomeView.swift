@@ -23,50 +23,12 @@ struct HomeView: View {
         return cal
     }
     
-    /// Key for tracking if user dismissed the adjust card for the current week
-    private var currentWeekKey: String {
-        let now = Date()
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-ww" // Year and week number
-        return formatter.string(from: now)
-    }
-    
-    /// Show adjust card only if:
-    /// 1. Last run of previous week was completed
-    /// 2. More than 2 hours have passed since that completion
-    /// 3. User hasn't dismissed it for this week
+    /// Show the adjust card when a week is ready for review (its last run
+    /// completed 2h+ ago, or it has ended) and hasn't been reviewed yet.
+    /// Rules live in AdaptationCoordinator.
     private var shouldShowAdjustCard: Bool {
-        // Check if user already dismissed for this week
-        if UserDefaults.standard.bool(forKey: "adjustCardDismissed_\(currentWeekKey)") {
-            return false
-        }
-        
-        let now = Date()
-        guard let thisWeekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start else {
-            return false
-        }
-        
-        // Get last week's start
-        guard let lastWeekStart = calendar.date(byAdding: .day, value: -7, to: thisWeekStart) else {
-            return false
-        }
-        
-        // Get runs from last week
-        let lastWeekRuns = planSession.allRuns.filter { run in
-            run.date >= lastWeekStart && run.date < thisWeekStart
-        }.sorted { $0.date < $1.date }
-        
-        // Find the last (latest-dated) run of last week
-        guard let lastRun = lastWeekRuns.last,
-              lastRun.status == .completed else {
-            return false // Last run of week not completed yet
-        }
-        
-        // Check if 2 hours have passed since completion
-        let twoHoursInSeconds: TimeInterval = 2 * 60 * 60
-        let timeSinceCompletion = now.timeIntervalSince(lastRun.date)
-        
-        return timeSinceCompletion >= twoHoursInSeconds
+        guard let plan = planSession.generatedPlan else { return false }
+        return AdaptationCoordinator.pendingReviewWeek(plan: plan, now: Date()) != nil
     }
 
     var body: some View {
@@ -248,15 +210,18 @@ struct HomeView: View {
                 Group {
                     if let plan = planSession.generatedPlan {
                         // Calculate real TRIMP-based performance metrics
+                        // The week under review (same week the adjustment uses)
+                        let reviewWeekStart = AdaptationCoordinator.pendingReviewWeek(plan: plan, now: Date())
+                            ?? Date().mondayFloor()
                         let performance = PlanAdaptationHelper.calculatePerformanceMetrics(
-                            for: Date(),
+                            for: reviewWeekStart,
                             plan: plan,
                             onboarding: OnboardingStore.load()
                         )
                         
                         // Build review rows from this week's runs
                         let cal = Calendar.current
-                        let thisWeekStart = Date().mondayFloor()
+                        let thisWeekStart = reviewWeekStart
                         let thisWeekRuns = plan.runs.filter { run in
                             run.date >= thisWeekStart && run.date < thisWeekStart.addingDays(7)
                         }.sorted { $0.date < $1.date }
@@ -298,33 +263,28 @@ struct HomeView: View {
                                     showReviewSheet = false
                                 },
                                 onAdjust: {
-                                    // Apply real TRIMP-based adaptation
-                                    guard let onboarding = OnboardingStore.load(),
-                                          let currentPlan = planSession.generatedPlan else {
+                                    // Apply the TRIMP-based adaptation for the reviewed week
+                                    guard let currentPlan = planSession.generatedPlan else {
                                         showReviewSheet = false
                                         return
                                     }
-                                    
-                                    // Apply weekly adaptation using the real TRIMP algorithm
-                                    let adaptedPlan = PlanMapper.applyWeeklyAdaptationIfDue(
-                                        existing: currentPlan,
-                                        selectedDays: onboarding.trainingPrefs.selectedDays,
-                                        now: Date(),
-                                        onboarding: onboarding
+                                    let adaptedPlan = AdaptationCoordinator.applyAdjustment(
+                                        plan: currentPlan,
+                                        weekStart: reviewWeekStart,
+                                        onboarding: OnboardingStore.load(),
+                                        now: Date()
                                     )
                                     
                                     // Save + publish through the single store path
                                     planSession.replacePlan(with: adaptedPlan)
 
-                                    // Hide the card after confirming
-                                    // Card dismissed after adjustment - persist dismissal
-                                    UserDefaults.standard.set(true, forKey: "adjustCardDismissed_\(currentWeekKey)")
+                                    // Week reviewed → card hides
+                                    AdaptationCoordinator.markReviewed(weekStart: reviewWeekStart)
                                     showReviewSheet = false
                                 },
                                 onKeepCurrent: {
-                                    // Keep existing plan, just hide the card
-                                    // Card dismissed when keeping current plan - persist dismissal
-                                    UserDefaults.standard.set(true, forKey: "adjustCardDismissed_\(currentWeekKey)")
+                                    // Keep existing plan; week reviewed → card hides
+                                    AdaptationCoordinator.markReviewed(weekStart: reviewWeekStart)
                                     showReviewSheet = false
                                 },
                                 recommendedDistanceKm: performance.recommendedDistanceKm,

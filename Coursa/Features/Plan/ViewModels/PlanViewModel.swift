@@ -159,19 +159,9 @@ final class PlanViewModel: ObservableObject {
             return
         }
 
-        // Prefer onboarding training prefs if available, otherwise infer from the plan.
-        let explicitDays = data.trainingPrefs.selectedDays
-        let inferredDays = inferSelectedDays(from: existing)
-        let selectedDays = explicitDays.isEmpty ? inferredDays : explicitDays
-
-        let adapted = PlanMapper.applyWeeklyAdaptationIfDue(
-            existing: existing,
-            selectedDays: selectedDays,
-            now: now
-        )
-
-        planStore.save(adapted)
-        generatedPlan = adapted
+        // No automatic adaptation here: the plan only adapts when the user
+        // confirms the weekly review (AdaptationCoordinator).
+        generatedPlan = existing
     }
 
     private func inferSelectedDays(from plan: GeneratedPlan) -> Set<Int> {

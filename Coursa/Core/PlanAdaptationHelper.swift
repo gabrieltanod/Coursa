@@ -84,7 +84,8 @@ enum PlanAdaptationHelper {
     
     /// Calculate comprehensive performance metrics for a given week
     /// - Parameters:
-    ///   - referenceDate: Date within the week to analyze (typically today)
+    ///   - referenceDate: Date within the week to analyze (the week under
+    ///     review, from AdaptationCoordinator.pendingReviewWeek)
     ///   - plan: The current generated plan
     ///   - onboarding: User onboarding data for HR/gender calculations
     /// - Returns: WeeklyPerformance with all calculated metrics
@@ -146,18 +147,29 @@ enum PlanAdaptationHelper {
             hasLastWeek: !lastWeekRuns.isEmpty
         )
         
-        // Calculate recommended next week using adaptation engine.
-        // Base = the week being reviewed; reference = the week before it
-        // (caps an overshoot at +10% of that). NOTE: this sheet reviews the
-        // *current* week while the applied adaptation looks at the week that
-        // just closed; aligning the two is step 5 of the plan.
-        let recommendedMinutes = AdaptationEngine.nextWeekMinutes(
-            lastWeekTRIMP: lastWeekTRIMP,
-            thisWeekTRIMP: thisWeekTRIMP,
-            lastWeekMinutes: thisWeekMinutes,
-            runningFrequency: ob?.trainingPrefs.daysPerWeek ?? 3,
-            referenceMinutes: lastWeekRuns.isEmpty ? nil : lastWeekMinutes
+        // Recommended next week = exactly what "Adjust" would apply: run the
+        // real adaptation for the reviewed week and read the next week's
+        // target. Falls back to the engine alone if the plan has no next week.
+        let adapted = PlanMapper.applyWeeklyAdaptation(
+            existing: plan,
+            closingWeekStart: thisWeekStart,
+            selectedDays: AdaptationCoordinator.selectedDays(onboarding: ob, plan: plan),
+            onboarding: ob
         )
+        let recommendedMinutes: Int
+        if adapted != plan,
+           let week = PlanMapper.weekNumber(containing: thisWeekStart, in: plan),
+           let targets = adapted.weeklyTargetMinutes, week < targets.count {
+            recommendedMinutes = targets[week]
+        } else {
+            recommendedMinutes = AdaptationEngine.nextWeekMinutes(
+                lastWeekTRIMP: lastWeekTRIMP,
+                thisWeekTRIMP: thisWeekTRIMP,
+                lastWeekMinutes: thisWeekMinutes,
+                runningFrequency: ob?.trainingPrefs.daysPerWeek ?? 3,
+                referenceMinutes: lastWeekRuns.isEmpty ? nil : lastWeekMinutes
+            )
+        }
         
         return WeeklyPerformance(
             thisWeekTRIMP: thisWeekTRIMP,
