@@ -201,3 +201,26 @@ extension RunMetrics {
         )
     }
 }
+
+// MARK: - Auto-skip
+
+extension GeneratedPlan {
+    /// Returns a copy where every still-`planned` run dated before `now`'s day
+    /// is marked `.skipped`. Completed, skipped and in-progress runs, and runs
+    /// today or later, are untouched. `changed` is false when nothing moved.
+    func autoSkippingPastRuns(
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> (plan: GeneratedPlan, changed: Bool) {
+        let today = calendar.startOfDay(for: now)
+        var copy = self
+        var changed = false
+        for i in copy.runs.indices
+        where copy.runs[i].status == .planned
+            && calendar.startOfDay(for: copy.runs[i].date) < today {
+            copy.runs[i].status = .skipped
+            changed = true
+        }
+        return (copy, changed)
+    }
+}

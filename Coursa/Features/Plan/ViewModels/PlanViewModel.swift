@@ -26,12 +26,15 @@ final class PlanViewModel: ObservableObject {
         } ?? []
     }
 
-    init(data: OnboardingData) {
+    private let planStore: PlanStore
+
+    init(data: OnboardingData, planStore: PlanStore = UserDefaultsPlanStore.shared) {
         self.data = data
+        self.planStore = planStore
     }
 
     var debugThisWeekMinutes: Int {
-        let store = UserDefaultsPlanStore.shared
+        let store = planStore
         let plan = store.load() ?? generatedPlan
         guard let plan else { return 0 }
 
@@ -40,7 +43,7 @@ final class PlanViewModel: ObservableObject {
     }
 
     var debugNextWeekMinutes: Int {
-        let store = UserDefaultsPlanStore.shared
+        let store = planStore
         let plan = store.load() ?? generatedPlan
         guard let plan else { return 0 }
 
@@ -65,7 +68,7 @@ final class PlanViewModel: ObservableObject {
 
     #if DEBUG
         func debugCompleteThisWeekAndAdapt() {
-            let store = UserDefaultsPlanStore.shared
+            let store = planStore
             guard var plan = store.load() ?? generatedPlan else { return }
 
             let cal = Calendar.current
@@ -142,7 +145,7 @@ final class PlanViewModel: ObservableObject {
             return
         }
         generatedPlan = generated
-        UserDefaultsPlanStore.shared.save(generated)
+        planStore.save(generated)
 
         #if DEBUG
             PlanEngineDebug.printInitialPlan(from: data)
@@ -150,16 +153,11 @@ final class PlanViewModel: ObservableObject {
     }
 
     func ensurePlanUpToDate(now: Date = Date()) {
-        let store = UserDefaultsPlanStore.shared
-
         // If there is no stored plan yet, fall back to initial generation.
-        if store.load() == nil {
+        guard let existing = planStore.load() else {
             generatePlan()
             return
         }
-
-        // Load the latest stored plan and run it through the adaptation pipeline.
-        guard let existing = store.load() else { return }
 
         // Prefer onboarding training prefs if available, otherwise infer from the plan.
         let explicitDays = data.trainingPrefs.selectedDays
@@ -172,7 +170,7 @@ final class PlanViewModel: ObservableObject {
             now: now
         )
 
-        store.save(adapted)
+        planStore.save(adapted)
         generatedPlan = adapted
     }
 
@@ -194,6 +192,7 @@ final class PlanViewModel: ObservableObject {
 
         plan.runs[index].status = newStatus
         generatedPlan = plan
+        planStore.save(plan)
     }
 
     func markRunCompleted(_ run: ScheduledRun) {
@@ -205,21 +204,11 @@ final class PlanViewModel: ObservableObject {
     }
 
     func applyAutoSkipIfNeeded(now: Date = Date()) {
-        guard var plan = generatedPlan else { return }
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: now)
-        var changed = false
-
-        for i in plan.runs.indices {
-            let runDay = cal.startOfDay(for: plan.runs[i].date)
-            if runDay < today, plan.runs[i].status == .planned {
-                plan.runs[i].status = .skipped
-                changed = true
-            }
-        }
-
-        if changed {
-            generatedPlan = plan
+        guard let plan = generatedPlan else { return }
+        let result = plan.autoSkippingPastRuns(now: now)
+        if result.changed {
+            generatedPlan = result.plan
+            planStore.save(result.plan)
         }
     }
 }

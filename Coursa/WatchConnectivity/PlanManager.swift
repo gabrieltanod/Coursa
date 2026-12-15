@@ -28,7 +28,7 @@ import SwiftUI
  *
  * 1. User fills in plan details via published properties (`name`, `kind`, `targetDistance`, etc.)
  * 2. Call `buttonSendPlanTapped()` to create and send the plan to watchOS
- * 3. When a workout completes on watchOS, `applyWatchSummary(_:)` processes the results
+ * 3. Workout summaries from watchOS are applied by `PlanSessionStore.apply(summary:)` (via `SyncService`)
  *
  * ## Dependencies
  *
@@ -169,40 +169,5 @@ class PlanManager: NSObject, ObservableObject {
         DispatchQueue.main.async {
             service.sendPlanToWatchOS(plan: plan)
         }
-    }
-}
-
-extension PlanManager {
-    func applyWatchSummary(_ summary: RunningSummary) {
-        // 1. Load the persisted GeneratedPlan from UserDefaults
-        let store = UserDefaultsPlanStore.shared
-        guard var plan = store.load() else {
-            print("[PlanManager] No GeneratedPlan available for summary")
-            return
-        }
-
-        // 2. Find the ScheduledRun that matches this summary.id
-        guard let index = plan.runs.firstIndex(where: { $0.id == summary.id }) else {
-            print("[PlanManager] Could not find ScheduledRun with id \(summary.id)")
-            return
-        }
-
-        // 3. Update that run’s data
-        var run = plan.runs[index]
-        run.status = .completed
-        run.actual.elapsedSec = Int(summary.totalTime)
-        run.actual.distanceKm = summary.totalDistance
-        run.actual.avgHR = Int(summary.averageHeartRate)
-        run.actual.avgPaceSecPerKm = Int(summary.averagePace)
-        run.actual.zoneDuration = summary.zoneDuration
-
-        plan.runs[index] = run
-
-        // 4. Save back and (optionally) propagate if you later inject a session store
-        store.save(plan)
-        
-        planSession?.generatedPlan = plan
-
-        print("[PlanManager] Applied summary to run \(summary.id) and saved plan")
     }
 }

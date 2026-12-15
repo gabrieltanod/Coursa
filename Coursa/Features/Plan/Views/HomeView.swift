@@ -313,11 +313,8 @@ struct HomeView: View {
                                         onboarding: onboarding
                                     )
                                     
-                                    // Save the adapted plan
-                                    UserDefaultsPlanStore.shared.save(adaptedPlan)
-                                    
-                                    // Reload in the session store
-                                    planSession.generatedPlan = adaptedPlan
+                                    // Save + publish through the single store path
+                                    planSession.replacePlan(with: adaptedPlan)
 
                                     // Hide the card after confirming
                                     // Card dismissed after adjustment - persist dismissal

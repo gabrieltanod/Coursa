@@ -48,28 +48,34 @@ final class PlanSessionStore: ObservableObject {
     /// 🔑 Bootstrap at app level:
     /// - If a plan exists in storage, use it.
     /// - Otherwise, generate one from onboarding data using existing logic.
-    func bootstrapIfNeeded(using onboarding: OnboardingData) {
-        // already have a plan? do nothing
-        if generatedPlan != nil { return }
-
-        // Prefer whatever is persisted
-        if let stored = planStore.load() {
-            self.generatedPlan = stored
-            return
+    /// - Either way, mark past runs that were never done as skipped, and save.
+    ///   (This used to run only on a throwaway PlanViewModel and was never
+    ///   saved, so missed runs stayed "planned" forever.)
+    func bootstrapIfNeeded(using onboarding: OnboardingData, now: Date = Date()) {
+        if generatedPlan == nil {
+            if let stored = planStore.load() {
+                // Prefer whatever is persisted
+                self.generatedPlan = stored
+            } else {
+                // Otherwise, generate using the existing PlanViewModel logic.
+                // PlanViewModel writes to the same store; load it back after.
+                let vm = PlanViewModel(data: onboarding, planStore: planStore)
+                if vm.recommendedPlan == nil {
+                    vm.computeRecommendation()
+                }
+                vm.ensurePlanUpToDate(now: now)
+                self.generatedPlan = planStore.load()
+            }
         }
+        applyAutoSkip(now: now)
+    }
 
-        // Otherwise, generate using your existing PlanViewModel logic
-        let vm = PlanViewModel(data: onboarding)
-        if vm.recommendedPlan == nil {
-            vm.computeRecommendation()
-        }
-        vm.ensurePlanUpToDate()
-        vm.applyAutoSkipIfNeeded()
-
-        // Your PlanViewModel already writes to UserDefaultsPlanStore.
-        // After that, load it back into this store:
-        if let newStored = planStore.load() {
-            self.generatedPlan = newStored
+    /// Mark past, never-started runs as skipped and persist if anything changed.
+    func applyAutoSkip(now: Date = Date()) {
+        guard let plan = generatedPlan else { return }
+        let result = plan.autoSkippingPastRuns(now: now)
+        if result.changed {
+            replacePlan(with: result.plan)
         }
     }
 
@@ -77,10 +83,9 @@ final class PlanSessionStore: ObservableObject {
     func updateRun(_ run: ScheduledRun) {
         guard var plan = generatedPlan else { return }
 
-        // however you store runs in GeneratedPlan:
         if let idx = plan.runs.firstIndex(where: { $0.id == run.id }) {
             plan.runs[idx] = run
-            generatedPlan = plan  // triggers save + publishes change
+            replacePlan(with: plan)  // publishes AND persists
         }
     }
 
