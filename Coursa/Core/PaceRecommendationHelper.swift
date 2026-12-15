@@ -34,6 +34,16 @@ enum PaceRecommendationHelper {
         plan: GeneratedPlan,
         onboarding: OnboardingData?
     ) -> String {
+        formatPace(secondsPerKm: recommendedPaceSecondsPerKm(plan: plan))
+    }
+
+    /// Fallback Zone 2 pace for new users: 7:30/km.
+    static let fallbackPaceSecondsPerKm: Double = 450
+
+    /// Recommended Zone 2 pace in seconds per km (same rules as
+    /// `calculateRecommendedPace`, unformatted). Also used to estimate
+    /// planned run distances from their durations.
+    static func recommendedPaceSecondsPerKm(plan: GeneratedPlan) -> Double {
         // Filter for completed runs with zone 2 data
         let completedRuns = plan.runs.filter { $0.status == .completed }
         
@@ -45,7 +55,7 @@ enum PaceRecommendationHelper {
         
         // If no quality zone 2 runs, return conservative fallback
         guard !recentZone2Runs.isEmpty else {
-            return "7:30/km"  // Conservative fallback for new users
+            return fallbackPaceSecondsPerKm  // Conservative fallback for new users
         }
         
         // Check if any runs have valid distance data
@@ -61,7 +71,7 @@ enum PaceRecommendationHelper {
         
         // If no valid data, return fallback
         guard hasValidData else {
-            return "7:30/km"
+            return fallbackPaceSecondsPerKm
         }
         
         // Calculate average zone 2 pace from recent runs
@@ -80,9 +90,7 @@ enum PaceRecommendationHelper {
             extraBuffer = 0.0
         }
         
-        let recommendedPaceSecPerKm = avgZone2Pace + conservativeBuffer + extraBuffer
-        
-        return formatPace(secondsPerKm: recommendedPaceSecPerKm)
+        return avgZone2Pace + conservativeBuffer + extraBuffer
     }
     
     // MARK: - Helper Methods

@@ -68,6 +68,19 @@ final class PlanSessionStore: ObservableObject {
             }
         }
         applyAutoSkip(now: now)
+        refreshEstimatedDistances()
+    }
+
+    /// Re-estimate planned easy-run distances from their durations at the
+    /// runner's current Zone 2 pace, and persist if anything changed. Also
+    /// replaces the fixed 5 km / 10 km targets in plans made before this.
+    func refreshEstimatedDistances() {
+        guard let plan = generatedPlan else { return }
+        let pace = PaceRecommendationHelper.recommendedPaceSecondsPerKm(plan: plan)
+        let result = plan.refreshingEstimatedDistances(paceSecPerKm: pace)
+        if result.changed {
+            replacePlan(with: result.plan)
+        }
     }
 
     /// Mark past, never-started runs as skipped and persist if anything changed.
@@ -141,6 +154,9 @@ final class PlanSessionStore: ObservableObject {
 
         // Persist and publish so all views update
         replacePlan(with: plan)
+
+        // A new run can change the recommended pace → update planned distances.
+        refreshEstimatedDistances()
         print("[PlanSessionStore] ✅ Applied summary to run \(summary.id)")
     }
 }

@@ -38,7 +38,10 @@ enum PlanMapper {
         let frequency     = data.trainingPrefs.daysPerWeek
         let durationWeeks = selectedPlan == .halfMarathonPrep ? 10 : 8
         let totalSessions = frequency * durationWeeks
-        let weekTemplate  = weekTemplate(for: selectedPlan, frequency: frequency)
+        // New users have no run history yet, so this is the 7:30/km fallback;
+        // distances are re-estimated as real runs come in.
+        let pace = PaceRecommendationHelper.fallbackPaceSecondsPerKm
+        let weekTemplate  = weekTemplate(for: selectedPlan, frequency: frequency, paceSecPerKm: pace)
         
         let runs = makeSchedule(
             template: weekTemplate,
@@ -92,7 +95,8 @@ enum PlanMapper {
                 selectedDays: newSelectedDays,
                 frequency: frequency,
                 // Seed: keep simple—use your previous typical total (~150min) for v1
-                totalZ2Minutes: WeeklyPlanner.defaultZ2MinutesSeed
+                totalZ2Minutes: WeeklyPlanner.defaultZ2MinutesSeed,
+                paceSecPerKm: PaceRecommendationHelper.recommendedPaceSecondsPerKm(plan: existing)
             )
             future += nextWeekSessions.filter { $0.date >= todayStart }
             cursor = cursor.addingWeeks(1)
@@ -194,7 +198,8 @@ enum PlanMapper {
             weekStart: nextWeekStart,
             selectedDays: selectedDays,
             frequency: max(selectedDays.count, 1),
-            totalZ2Minutes: nextTarget
+            totalZ2Minutes: nextTarget,
+            paceSecPerKm: PaceRecommendationHelper.recommendedPaceSecondsPerKm(plan: existing)
         )
         
         // Merge: lock < nextWeekStart, replace future of that week only
@@ -213,9 +218,14 @@ enum PlanMapper {
 private extension PlanMapper {
     
     // Your original weekly template logic (still used for onboarding only)
-    static func weekTemplate(for plan: Plan, frequency: Int) -> [RunTemplate] {
+    static func weekTemplate(for plan: Plan, frequency: Int, paceSecPerKm: Double) -> [RunTemplate] {
+        // Distance = planned duration at the runner's Zone 2 pace (was a
+        // fixed 5 km / 10 km regardless of duration).
+        func km(_ min: Int) -> Double? {
+            RunTemplate.estimatedDistanceKm(durationSec: min * 60, paceSecPerKm: paceSecPerKm)
+        }
         func easy(_ min: Int, _ z: HRZone = .z2) -> RunTemplate {
-            .init(name: "Easy Run", kind: .easy, focus: .base, targetDurationSec: min*60, targetDistanceKm: 5, targetHRZone: z, notes: reliableNotesEasyRun)
+            .init(name: "Easy Run", kind: .easy, focus: .base, targetDurationSec: min*60, targetDistanceKm: km(min), targetHRZone: z, notes: reliableNotesEasyRun)
         }
         
         let reliableNotesEasyRun: String = """
@@ -231,7 +241,7 @@ private extension PlanMapper {
                 kind: .long,
                 focus: .endurance,
                 targetDurationSec: min*60,
-                targetDistanceKm: 10,
+                targetDistanceKm: km(min),
                 targetHRZone: .z2,
                 notes: reliableNotesLongRun
             )
@@ -251,10 +261,10 @@ private extension PlanMapper {
             .init(name: "Interval Run", kind: .intervals, focus: .speed, targetDurationSec: min*60, targetHRZone: .z4, notes: "Alternating bursts of high-intensity (Zone 4) and recovery. Builds VO₂ max and speed.")
         }
         func recovery(_ min: Int) -> RunTemplate {
-            .init(name: "Recovery Jog", kind: .recovery, focus: .base, targetDurationSec: min*60, targetHRZone: .z1, notes: "Very light effort (Zone 1). Promotes circulation and muscle repair between hard days.")
+            .init(name: "Recovery Jog", kind: .recovery, focus: .base, targetDurationSec: min*60, targetDistanceKm: km(min), targetHRZone: .z1, notes: "Very light effort (Zone 1). Promotes circulation and muscle repair between hard days.")
         }
         func maf(_ min: Int) -> RunTemplate {
-            .init(name: "MAF Training", kind: .maf, focus: .endurance, targetDurationSec: min*60, targetHRZone: .z2, notes: "In the initial stages of Maximum Aerobic Function (MAF) training, a runner must often significantly slow down their pace to stay within the target heart rate. The training is successful when, over time, the runner can maintain the same low heart rate while running at a faster pace. This indicates a more efficient aerobic system.")
+            .init(name: "MAF Training", kind: .maf, focus: .endurance, targetDurationSec: min*60, targetDistanceKm: km(min), targetHRZone: .z2, notes: "In the initial stages of Maximum Aerobic Function (MAF) training, a runner must often significantly slow down their pace to stay within the target heart rate. The training is successful when, over time, the runner can maintain the same low heart rate while running at a faster pace. This indicates a more efficient aerobic system.")
         }
         
         switch plan {

@@ -33,7 +33,8 @@ enum WeeklyPlanner {
         weekStart: Date,
         selectedDays: Set<Int>,     // Calendar weekday ints, Mon=2 ... Sun=1
         frequency: Int,
-        totalZ2Minutes: Int
+        totalZ2Minutes: Int,
+        paceSecPerKm: Double? = nil   // when set, each run gets an estimated distance
     ) -> [ScheduledRun] {
         // Monday-first order. Calendar weekday ints put Sunday (1) first, so
         // the pattern was assigned out of chronological order (Sun/Tue/Thu put
@@ -60,7 +61,12 @@ enum WeeklyPlanner {
         for (idx, weekday) in days.enumerated() {
             let minutes = max(10, scaledMinutes[idx]) // clip to min duration
             let date = weekStart.dateForWeekday(weekday)
-            let tmpl = template(for: pattern[idx].kind, minutes: minutes)
+            var tmpl = template(for: pattern[idx].kind, minutes: minutes)
+            if let pace = paceSecPerKm {
+                tmpl.targetDistanceKm = RunTemplate.estimatedDistanceKm(
+                    durationSec: tmpl.targetDurationSec, paceSecPerKm: pace
+                )
+            }
             result.append(ScheduledRun(date: date, template: tmpl))
         }
 

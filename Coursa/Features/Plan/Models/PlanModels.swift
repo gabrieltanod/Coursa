@@ -228,3 +228,48 @@ extension GeneratedPlan {
         return (copy, changed)
     }
 }
+
+// MARK: - Planned distance estimates
+
+extension RunKind {
+    /// Easy-effort sessions (Zone 1–2) whose distance can be estimated from
+    /// the runner's Zone 2 pace. Tempo/interval pace depends on the zone, so
+    /// those keep no distance target.
+    var isEasyEffort: Bool {
+        switch self {
+        case .easy, .long, .maf, .recovery: return true
+        case .tempo, .intervals: return false
+        }
+    }
+}
+
+extension RunTemplate {
+    /// Planned duration ÷ pace, rounded to 0.1 km. Nil when either is missing.
+    static func estimatedDistanceKm(durationSec: Int?, paceSecPerKm: Double) -> Double? {
+        guard let durationSec, durationSec > 0, paceSecPerKm > 0 else { return nil }
+        return (Double(durationSec) / paceSecPerKm * 10).rounded() / 10
+    }
+}
+
+extension GeneratedPlan {
+    /// Re-estimates the target distance of every still-planned easy-effort run
+    /// from its duration at `paceSecPerKm`, so run cards follow the plan and
+    /// the runner's current pace. Completed/skipped runs and tempo/interval
+    /// sessions are left alone.
+    func refreshingEstimatedDistances(paceSecPerKm: Double) -> (plan: GeneratedPlan, changed: Bool) {
+        var copy = self
+        var changed = false
+        for i in copy.runs.indices
+        where copy.runs[i].status == .planned && copy.runs[i].template.kind.isEasyEffort {
+            let estimate = RunTemplate.estimatedDistanceKm(
+                durationSec: copy.runs[i].template.targetDurationSec,
+                paceSecPerKm: paceSecPerKm
+            )
+            if copy.runs[i].template.targetDistanceKm != estimate {
+                copy.runs[i].template.targetDistanceKm = estimate
+                changed = true
+            }
+        }
+        return (copy, changed)
+    }
+}
