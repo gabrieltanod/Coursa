@@ -72,12 +72,12 @@ final class PlanAdaptationTests: XCTestCase {
 
     func testApplyWeeklyAdaptation_UsesOnboardingAgeGenderAndActuals() {
         // Onboarding: Female, age 30 → maxHR = 190
-        OnboardingStore.clear()
+        // Passed explicitly to the mapper below; no write to the shared
+        // UserDefaults so tests can't leak state into each other or the host app.
         var data = OnboardingData()
         data.personalInfo.age = 30
         data.personalInfo.gender = "Female"
         data.trainingPrefs.selectedDays = [2, 4, 6] // Mon, Wed, Fri
-        OnboardingStore.save(data)
 
         let selectedDays: Set<Int> = [2, 4, 6]
         let frequency = selectedDays.count

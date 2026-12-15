@@ -156,15 +156,18 @@ struct CoursaTests {
         }
 
         // Simulate "now" as Monday of Week 2 (the regeneration window)
-        let now = start.addingDays(7) // Monday 00:00 of week 2
+        let now = start.addingDays(7) // Monday 07:00 of week 2
         let updated = PlanMapper.applyWeeklyAdaptationIfDue(
             existing: plan,
             selectedDays: [2,4,6],
             now: now
         )
 
-        // The next week should be regenerated with growth within +10% cap
-        let week2 = updated.runs.filter { $0.date >= now && $0.date < now.addingDays(7) }
+        // The next week should be regenerated with growth within +10% cap.
+        // Week 2 spans Monday 00:00 → next Monday 00:00 (regenerated runs sit at
+        // midnight, while `now` is Monday 07:00, so filter from the day start).
+        let week2Start = Calendar.current.startOfDay(for: now)
+        let week2 = updated.runs.filter { $0.date >= week2Start && $0.date < week2Start.addingDays(7) }
         #expect(!week2.isEmpty, "Week 2 should exist after adaptation")
         let w2Minutes = sumMinutes(week2)
         let baseMinutes = sumMinutes(week1)
