@@ -42,7 +42,9 @@ enum PlanMapper {
         
         let runs = makeSchedule(
             template: weekTemplate,
-            startDate: data.startDate.mondayFloor(),               // monday-based
+            // Start on the chosen day itself. Flooring to Monday scheduled
+            // runs before the start date (i.e. in the past).
+            startDate: Calendar.current.startOfDay(for: data.startDate),
             selectedDays: data.trainingPrefs.selectedDays,
             totalSessions: totalSessions
         )
@@ -69,8 +71,11 @@ enum PlanMapper {
         let planStart = (existing.runs.first?.date ?? todayStart).mondayFloor()
         let planEnd = (existing.runs.last?.date ?? todayStart).mondayFloor()
         
-        // Calculate original plan duration in weeks
-        let originalWeeks = cal.dateComponents([.weekOfYear], from: planStart, to: planEnd).weekOfYear ?? 8
+        // Original plan duration in weeks, counting both the first and the last
+        // week (Mon 1st week → Mon last week is N-1 weeks apart; the old code
+        // used N-1, which shrank a 10-week plan to 9).
+        let daysSpan = cal.dateComponents([.day], from: planStart, to: planEnd).day ?? 49
+        let originalWeeks = daysSpan / 7 + 1
         let endLimit = planStart.addingWeeks(max(originalWeeks, 8))  // preserve original length, min 8 weeks
         
         // 4) Frequency from selected days
@@ -249,7 +254,7 @@ private extension PlanMapper {
             .init(name: "Recovery Jog", kind: .recovery, focus: .base, targetDurationSec: min*60, targetHRZone: .z1, notes: "Very light effort (Zone 1). Promotes circulation and muscle repair between hard days.")
         }
         func maf(_ min: Int) -> RunTemplate {
-            .init(name: "MAF Training", kind: .maf, focus: .endurance, targetDurationSec: min*45, targetHRZone: .z2, notes: "In the initial stages of Maximum Aerobic Function (MAF) training, a runner must often significantly slow down their pace to stay within the target heart rate. The training is successful when, over time, the runner can maintain the same low heart rate while running at a faster pace. This indicates a more efficient aerobic system.")
+            .init(name: "MAF Training", kind: .maf, focus: .endurance, targetDurationSec: min*60, targetHRZone: .z2, notes: "In the initial stages of Maximum Aerobic Function (MAF) training, a runner must often significantly slow down their pace to stay within the target heart rate. The training is successful when, over time, the runner can maintain the same low heart rate while running at a faster pace. This indicates a more efficient aerobic system.")
         }
         
         switch plan {

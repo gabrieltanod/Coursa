@@ -35,7 +35,10 @@ enum WeeklyPlanner {
         frequency: Int,
         totalZ2Minutes: Int
     ) -> [ScheduledRun] {
-        let days = selectedDays.sorted()
+        // Monday-first order. Calendar weekday ints put Sunday (1) first, so
+        // the pattern was assigned out of chronological order (Sun/Tue/Thu put
+        // the long run on Tuesday).
+        let days = selectedDays.sorted { mondayFirstIndex($0) < mondayFirstIndex($1) }
         guard !days.isEmpty else { return [] }
 
         // 1. Base pattern of session types + nominal minutes
@@ -75,6 +78,8 @@ enum WeeklyPlanner {
 
     /// Base mix before scaling to the week's target minutes.
     /// All are Zone-2 from an HR perspective; difference is intent & nominal length.
+    /// Slots are in chronological order; the long run is always the LAST
+    /// session of the week (usually the weekend), the usual placement.
     private static func basePattern(for slots: Int) -> [(kind: WeekSessionKind, baseMinutes: Int)] {
         switch slots {
         case 1:
@@ -87,31 +92,25 @@ enum WeeklyPlanner {
                     (.long, 60)]
 
         case 3:
-            // Classic: Easy, Long, MAF
+            // Classic: Easy, MAF, Long
             return [(.easy, 30),
-                    (.long, 60),
-                    (.maf, 45)]
-
-        case 4:
-            // Easy, Long, MAF, Easy
-            return [(.easy, 30),
-                    (.long, 60),
                     (.maf, 45),
-                    (.easy, 30)]
+                    (.long, 60)]
 
         default:
-            // 5+ days: Easy, Long, MAF, then fill with Easy
-            var base: [(WeekSessionKind, Int)] = [
-                (.easy, 30),
-                (.long, 60),
-                (.maf, 45),
-                (.easy, 30)
-            ]
-            while base.count < slots {
+            // 4+ days: Easy, MAF, then fill with Easy, Long last
+            var base: [(WeekSessionKind, Int)] = [(.easy, 30), (.maf, 45)]
+            while base.count < slots - 1 {
                 base.append((.easy, 30))
             }
-            return Array(base.prefix(slots))
+            base.append((.long, 60))
+            return base
         }
+    }
+
+    /// Mon=0 … Sun=6 for Calendar weekday ints (Sun=1 … Sat=7).
+    static func mondayFirstIndex(_ weekday: Int) -> Int {
+        (weekday + 5) % 7
     }
 
     private static func template(for kind: WeekSessionKind, minutes: Int) -> RunTemplate {
