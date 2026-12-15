@@ -27,38 +27,75 @@ final class ManagePlanViewModel: ObservableObject {
     
     private let store: PlanStore
     private weak var planSession: PlanSessionStore?
+    private let loadOnboarding: () -> OnboardingData?
+    private let saveOnboarding: (OnboardingData) -> Void
+    private var originalDays: Set<Int>
 
-    init(store: PlanStore, planSession: PlanSessionStore? = nil) {
+    init(
+        store: PlanStore,
+        planSession: PlanSessionStore? = nil,
+        loadOnboarding: @escaping () -> OnboardingData? = { OnboardingStore.load() },
+        saveOnboarding: @escaping (OnboardingData) -> Void = { OnboardingStore.save($0) }
+    ) {
         self.store = store
         self.planSession = planSession
-        guard let loaded = store.load() else {
-            fatalError("ManagePlanViewModel: No GeneratedPlan found")
-        }
+        self.loadOnboarding = loadOnboarding
+        self.saveOnboarding = saveOnboarding
+        let onboarding = loadOnboarding()
+        // No stored plan (shouldn't happen, but used to crash): start from an
+        // empty plan; saving then generates one from onboarding.
+        let loaded = store.load()
+            ?? GeneratedPlan(plan: onboarding?.selectedPlan ?? onboarding?.recommendedPlan ?? .baseBuilder, runs: [])
         self.original = loaded
         self.plan = loaded.plan
-        self.selectedDays = Self.inferSelectedDays(from: loaded)
+        // The days the user chose, else the days the plan actually uses.
+        let days: Set<Int>
+        if let chosen = onboarding?.trainingPrefs.selectedDays, !chosen.isEmpty {
+            days = chosen
+        } else {
+            days = PlanMapper.inferSelectedDays(from: loaded)
+        }
+        self.originalDays = days
+        self.selectedDays = days
     }
 
     var hasChanges: Bool {
-        plan != original.plan
-            || selectedDays != Self.inferSelectedDays(from: original)
+        plan != original.plan || selectedDays != originalDays
     }
 
     func saveChanges() {
-        guard hasChanges, let original = store.load() else { return }
+        guard hasChanges, !selectedDays.isEmpty else { return }
+        let original = store.load() ?? self.original
 
         #if DEBUG
             print("===== ENGINE DEBUG: Before schedule change =====")
             original.debugPrint(label: "Original (before Manage Plan)")
         #endif
 
-        let updated = PlanMapper.regeneratePlan(
-            existing: original,
-            newPlan: original.plan,
-            newSelectedDays: selectedDays
-        )
+        // Keep onboarding in sync: adaptation and later regenerations read
+        // the training days from it.
+        var onboarding = loadOnboarding() ?? OnboardingData()
+        onboarding.trainingPrefs.selectedDays = selectedDays
+        onboarding.trainingPrefs.daysPerWeek = selectedDays.count
+        onboarding.selectedPlan = plan
+        saveOnboarding(onboarding)
+
+        let updated: GeneratedPlan
+        if original.runs.isEmpty {
+            var fresh = onboarding
+            fresh.startDate = Date()
+            updated = PlanMapper.generatePlan(from: fresh) ?? original
+        } else {
+            updated = PlanMapper.regeneratePlan(
+                existing: original,
+                newPlan: plan,
+                newSelectedDays: selectedDays
+            )
+        }
 
         store.save(updated)
+        self.original = updated
+        self.originalDays = selectedDays
         
         // Notify PlanSessionStore to reload so HomeView updates
         planSession?.reloadFromStore()
@@ -67,13 +104,5 @@ final class ManagePlanViewModel: ObservableObject {
             print("===== ENGINE DEBUG: After schedule change =====")
             updated.debugPrint(label: "Updated (after Manage Plan)")
         #endif
-    }
-
-    private static func inferSelectedDays(from generated: GeneratedPlan) -> Set<
-        Int
-    > {
-        let cal = Calendar.current
-        let sample = generated.runs.prefix(14)
-        return Set(sample.map { cal.component(.weekday, from: $0.date) })
     }
 }
