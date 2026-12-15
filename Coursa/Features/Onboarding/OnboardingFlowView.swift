@@ -25,6 +25,15 @@ struct OnboardingFlowView: View {
             })
             .padding(.horizontal, 24)
             .background(Color("black-500"))
+        case .goal:
+            GoalsStepView(onGoalSelected: { goal in
+                vm.setGoal(goal)
+                vm.updateRecommendedPlan()
+                vm.setSelectedPlan(vm.recommendPlan())
+                vm.next()
+            })
+            .padding(.horizontal, 24)
+            .background(Color("black-500"))
         case .personalBest:
             PersonalBestStepView(onContinue: { distanceKm, durationText in
                 vm.setPersonalBest(
@@ -86,7 +95,7 @@ struct OnboardingFlowView: View {
             }
             ToolbarItem(placement: .principal) {
                 if vm.step.usesProgress && !showGenerating {
-                    CarouselIndicator(currentIndex: vm.index)
+                    CarouselIndicator(currentIndex: vm.index, total: 5)
                         .frame(maxWidth: .infinity)
                 } else {
                     EmptyView()

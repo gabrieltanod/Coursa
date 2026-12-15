@@ -11,6 +11,7 @@ final class OnboardingViewModel: ObservableObject {
         .personalInfo,
 //        .daysPerWeek,
         .whichDays,
+        .goal,
         .personalBest,
 //        .recommendedPlan,
 //        .choosePlan,
