@@ -23,6 +23,10 @@ enum Plan: String, CaseIterable, Identifiable, Codable, Hashable {
 struct GeneratedPlan: Codable, Equatable, Hashable {
     let plan: Plan
     var runs: [ScheduledRun]
+    /// Intended minutes per plan week (index 0 = week 1, the week of the
+    /// first run). Optional so plans saved before this field still decode;
+    /// for those the targets are derived from the runs.
+    var weeklyTargetMinutes: [Int]? = nil
 }
 
 

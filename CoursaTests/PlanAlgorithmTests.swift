@@ -44,10 +44,13 @@ enum TrainingDays {
 struct TrainingProfile: CustomTestStringConvertible {
     let name: String
     let days: Set<Int>
+    /// Expected week-1 minutes (days × session length for the fitness level).
     let startMinutes: Int
     let avgHR: Int
     let age: Int
     let gender: String
+    /// Onboarding personal best (5K, minutes); nil = none → beginner volume.
+    var fiveKMinutes: Int? = nil
     var testDescription: String { name }
 
     var onboarding: OnboardingData {
@@ -56,14 +59,17 @@ struct TrainingProfile: CustomTestStringConvertible {
         o.personalInfo.gender = gender
         o.trainingPrefs.selectedDays = days
         o.trainingPrefs.daysPerWeek = days.count
+        if let m = fiveKMinutes {
+            o.personalBest = PersonalBest(distanceKm: 5, durationSeconds: m * 60)
+        }
         return o
     }
 }
 
 let trainingProfiles: [TrainingProfile] = [
-    TrainingProfile(name: "beginner 2d/60min", days: TrainingDays.beginner, startMinutes: 60, avgHR: 128, age: 45, gender: "Female"),
-    TrainingProfile(name: "intermediate 3d/150min", days: TrainingDays.intermediate, startMinutes: 150, avgHR: 135, age: 30, gender: "Male"),
-    TrainingProfile(name: "advanced 5d/300min", days: TrainingDays.advanced, startMinutes: 300, avgHR: 142, age: 25, gender: "Male"),
+    TrainingProfile(name: "beginner 2d, no PB", days: TrainingDays.beginner, startMinutes: 60, avgHR: 128, age: 45, gender: "Female"),
+    TrainingProfile(name: "intermediate 3d, 5K 30:00", days: TrainingDays.intermediate, startMinutes: 120, avgHR: 135, age: 30, gender: "Male", fiveKMinutes: 30),
+    TrainingProfile(name: "advanced 5d, 5K 22:00", days: TrainingDays.advanced, startMinutes: 250, avgHR: 142, age: 25, gender: "Male", fiveKMinutes: 22),
 ]
 
 // MARK: - Initial generation (all goals × fitness levels)
@@ -88,15 +94,53 @@ struct PlanGenerationTests {
         let weeks = plan == .halfMarathonPrep ? 10 : 8
 
         #expect(generated.plan == plan)
-        #expect(generated.runs.count == days.count * weeks)
+        // Every week has one run per selected day, except week 1, which
+        // starts on Thursday (Mon–Wed of that week are before the start).
+        let droppedInWeek1 = days.filter { WeeklyPlanner.mondayFirstIndex($0) < 3 }.count
+        #expect(generated.runs.count == days.count * weeks - droppedInWeek1)
         #expect(generated.runs.allSatisfy { $0.date >= cal.startOfDay(for: start) },
                 "no run before the chosen start date")
         #expect(generated.runs.allSatisfy { days.contains(weekday($0.date)) },
                 "runs only on selected days")
         #expect(generated.runs == generated.runs.sorted { $0.date < $1.date })
-        for maf in generated.runs where maf.template.kind == .maf {
-            #expect(maf.template.targetDurationSec == 45 * 60, "MAF is 45 min, not 33:45")
+        #expect(generated.weeklyTargetMinutes?.count == weeks)
+
+        // Weeks 2…N: planned minutes match the stored target, long run last,
+        // tempo/intervals only for Speed / Half Marathon, ≤ 20% of the week.
+        let targets = try #require(generated.weeklyTargetMinutes)
+        let monday1 = date(2025, 1, 6)
+        for w in 2...weeks {
+            let start = cal.date(byAdding: .day, value: 7 * (w - 1), to: monday1)!
+            let week = runs(generated, week: start)
+            #expect(week.count == days.count)
+            #expect(abs(minutes(week) - targets[w - 1]) <= days.count, "week \(w) minutes")
+            #expect(week.last?.template.kind == .long, "week \(w): long run last")
+            let quality = week.filter { $0.template.kind == .tempo || $0.template.kind == .intervals }
+            if plan == .baseBuilder || plan == .endurance {
+                #expect(quality.isEmpty, "\(plan) stays Zone 2")
+            }
+            #expect(Double(minutes(quality)) <= Double(minutes(week)) * 0.2 + 1, "80/20 in week \(w)")
+            if PlanMapper.weekKind(w, plan: plan, totalWeeks: weeks) == .deload {
+                #expect(quality.isEmpty, "deload week \(w) is all easy")
+            }
         }
+    }
+
+    @Test(arguments: [Plan.speed, Plan.halfMarathonPrep])
+    func qualityGoals_getTempoAndIntervals(plan: Plan) throws {
+        let generated = try #require(PlanMapper.generatePlan(from: onboarding(plan, TrainingDays.advanced)))
+        let kinds = Set(generated.runs.map(\.template.kind))
+        #expect(kinds.contains(.tempo))
+        #expect(kinds.contains(.intervals))
+    }
+
+    @Test
+    func startWeekWithNoDaysLeft_startsNextMonday() throws {
+        var o = onboarding(.baseBuilder, [2, 3])  // Mon, Tue; start is Thursday
+        o.startDate = start
+        let generated = try #require(PlanMapper.generatePlan(from: o))
+        #expect(generated.runs.count == 2 * 8, "full 8 weeks from next Monday")
+        #expect(generated.runs.first?.date == date(2025, 1, 13))
     }
 
     @Test
@@ -212,16 +256,16 @@ struct AdaptationSimulationTests {
         cal.date(byAdding: .day, value: 7 * (n - 1), to: week1)!
     }
 
-    /// Completes `fraction` of each week's runs (earliest first, but always
-    /// the last run so adaptation is eligible), then adapts on next Monday.
-    private func simulate(_ p: TrainingProfile, weeks: Int, fraction: Double = 1.0) -> [Int] {
-        var plan = GeneratedPlan(
-            plan: .baseBuilder,
-            runs: WeeklyPlanner.zone2Week(
-                weekStart: week1, selectedDays: p.days,
-                frequency: p.days.count, totalZ2Minutes: p.startMinutes
-            )
-        )
+    /// Generates the real plan (starting Monday), then each week completes
+    /// `fraction` of its runs (always the last one), skips the rest and
+    /// confirms the weekly review the next Monday. Returns planned minutes
+    /// per week as the runner saw them.
+    private func simulate(_ p: TrainingProfile, plan goal: Plan = .baseBuilder, fraction: Double = 1.0) throws -> [Int] {
+        var o = p.onboarding
+        o.selectedPlan = goal
+        o.startDate = week1
+        var plan = try #require(PlanMapper.generatePlan(from: o))
+        let weeks = PlanMapper.planLengthWeeks(for: goal)
         var volumes: [Int] = []
         for n in 1...weeks {
             let start = weekStart(n)
@@ -247,10 +291,11 @@ struct AdaptationSimulationTests {
     }
 
     @Test(arguments: trainingProfiles)
-    func fullCompliance_progressesWithinTenPercent_andDeloadsEveryFourthWeek(_ p: TrainingProfile) {
-        let v = simulate(p, weeks: 9)  // weeks 1…9
+    func fullCompliance_progressesWithinTenPercent_andDeloadsEveryFourthWeek(_ p: TrainingProfile) throws {
+        let v = try simulate(p)  // weeks 1…8
+        #expect(v.count == 8)
 
-        for n in 2...9 where !PlanMapper.isDeloadWeek(n) {
+        for n in 2...8 where !PlanMapper.isDeloadWeek(n) {
             // compare with the previous NON-deload week
             let prev = PlanMapper.isDeloadWeek(n - 1) ? v[n - 3] : v[n - 2]
             #expect(Double(v[n - 1]) <= Double(prev) * 1.10 + 1,
@@ -263,15 +308,26 @@ struct AdaptationSimulationTests {
             #expect(ratio > 0.75 && ratio < 0.85, "\(p.name) week \(d) deload ratio \(ratio)")
         }
         // After deload, back to the pre-deload level
-        #expect(abs(v[4] - v[2]) <= 1, "\(p.name) week 5 returns to week 3 volume")
+        #expect(abs(v[4] - v[2]) <= p.days.count, "\(p.name) week 5 returns to week 3 volume")
         // Over two months the plan actually grew
-        #expect(v[8] > v[0], "\(p.name) volumes \(v)")
+        #expect(v[6] > v[0], "\(p.name) volumes \(v)")
     }
 
     @Test(arguments: trainingProfiles)
-    func skippingHalfTheRuns_neverIncreasesVolume(_ p: TrainingProfile) {
+    func halfMarathon_fullCompliance_tapersInTheLastTwoWeeks(_ p: TrainingProfile) throws {
+        let v = try simulate(p, plan: .halfMarathonPrep)  // weeks 1…10
+        #expect(v.count == 10)
+        let peak = Double(v[0..<8].max() ?? 0)
+        let taper1 = Double(v[8]) / peak, taper2 = Double(v[9]) / peak
+        #expect(taper1 > 0.72 && taper1 < 0.88, "\(p.name) week 9 taper \(taper1), volumes \(v)")
+        #expect(taper2 > 0.52 && taper2 < 0.68, "\(p.name) week 10 taper \(taper2), volumes \(v)")
+        #expect(v[7] >= v[6], "\(p.name): no deload right before the taper")
+    }
+
+    @Test(arguments: trainingProfiles)
+    func skippingHalfTheRuns_neverIncreasesVolume(_ p: TrainingProfile) throws {
         // Old behaviour counted skipped runs at full duration, so this grew.
-        let v = simulate(p, weeks: 6, fraction: 0.5)
+        let v = try simulate(p, fraction: 0.5)
         for n in 2...6 where !PlanMapper.isDeloadWeek(n) && !PlanMapper.isDeloadWeek(n - 1) {
             #expect(v[n - 1] <= v[n - 2], "\(p.name) volumes \(v)")
         }

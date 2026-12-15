@@ -89,11 +89,17 @@ struct TRIMPTests {
             totalMinutes: baseWeeklyMinutes
         )
 
-        // Pre-existing week 3 (will be replaced by adaptation)
+        // Pre-existing week 3, still PLANNED (will be replaced by adaptation;
+        // completed runs are never replaced).
         let week3RunsOriginal = makeWeek(
             start: week3Start,
             totalMinutes: baseWeeklyMinutes
-        )
+        ).map { run -> ScheduledRun in
+            var r = run
+            r.status = .planned
+            r.actual = .init()
+            return r
+        }
 
         var allRuns = week1Runs + week2Runs + week3RunsOriginal
         allRuns.sort { $0.date < $1.date }
