@@ -112,8 +112,8 @@ enum PlanMapper {
         onboarding: OnboardingData? = nil
     ) -> GeneratedPlan {
         // If already beyond 16 weeks, bail
-        guard let first = existing.runs.first else { return existing }
-        let planStart = first.date.mondayFloor()
+        guard let firstDate = existing.runs.map(\.date).min() else { return existing }
+        let planStart = firstDate.mondayFloor()
         let limit     = planStart.addingWeeks(16)
         if now >= limit { return existing }
         
@@ -126,10 +126,13 @@ enum PlanMapper {
             return existing
         }
         
-        // Sum TRIMP for the closing week (this week)
+        // All runs of the closing week = what was PLANNED. Only completed ones
+        // count as load: skipped/planned runs used to be counted at their
+        // target duration, so skipping looked like full compliance.
         let thisWeekRuns = runs(in: existing, weekStart: closingWeekStart)
         guard !thisWeekRuns.isEmpty else { return existing }
-        
+        let thisWeekCompleted = thisWeekRuns.filter { $0.status == .completed }
+
         // Compute TRIMP using real user metrics (age -> maxHR, gender, avgHR per run)
         let ob = onboarding ?? OnboardingStore.load()
         let age = ob?.personalInfo.age ?? 0
@@ -138,56 +141,53 @@ enum PlanMapper {
             let g = (ob?.personalInfo.gender ?? "").lowercased()
             if g.hasPrefix("fem") { return .female } else { return .male }
         }()
-        
-        let thisWeekTRIMP = TRIMP.totalTRIMP(
-            for: thisWeekRuns,
-            maxHR: derivedMaxHR,
-            gender: derivedGender
-        )
-        
-        // Look one week back to get last week's TRIMP and minutes, if available.
-        let lastWeekStart = closingWeekStart.addingWeeks(-1)
-        let lastWeekRuns = runs(in: existing, weekStart: lastWeekStart)
-        
-        let lastWeekTRIMP: Double
-        let lastWeekMinutes: Int
-        
-        if !lastWeekRuns.isEmpty {
-            // Normal case: we have a previous training week.
-            lastWeekTRIMP = TRIMP.totalTRIMP(
-                for: lastWeekRuns,
-                maxHR: derivedMaxHR,
-                gender: derivedGender
-            )
-            lastWeekMinutes = WeeklyPlanner.estimatedWeeklyMinutes(from: lastWeekRuns)
-        } else {
-            // First adaptive week: treat the closing week as baseline.
-            lastWeekTRIMP = thisWeekTRIMP
-            lastWeekMinutes = WeeklyPlanner.estimatedWeeklyMinutes(from: thisWeekRuns)
+        func load(_ runs: [ScheduledRun]) -> Double {
+            TRIMP.totalTRIMP(for: runs, maxHR: derivedMaxHR, gender: derivedGender)
         }
-        
-        // Decide next week target using PRD adaptation rules:
-        // - Undertrained or overreached -> overloadFactor = 1.0 (repeat week)
-        // - Good progression (TRIMP within [1.0, 1.1] * lastWeekTRIMP) -> overloadFactor = 1.05
-        // - Always respect +10% cap.
+
+        let thisWeekTRIMP = load(thisWeekCompleted)
+        let plannedMinutes = plannedWeeklyMinutes(thisWeekRuns)
+        let completedMinutes = WeeklyPlanner.estimatedWeeklyMinutes(from: thisWeekCompleted)
+        let completionRatio = plannedMinutes > 0
+            ? Double(completedMinutes) / Double(plannedMinutes) : 0
+
+        // Week numbers (1-based) from the plan's first Monday, for deloads.
+        let closingWeekNumber = weekNumber(of: closingWeekStart, planStart: planStart)
+        let nextWeekNumber = closingWeekNumber + 1
+
+        // Reference = previous comparable week. A deload week isn't comparable
+        // (it's deliberately lighter), so skip back over it.
+        var referenceStart = closingWeekStart.addingWeeks(-1)
+        if isDeloadWeek(weekNumber(of: referenceStart, planStart: planStart)) {
+            referenceStart = referenceStart.addingWeeks(-1)
+        }
+        let referenceRuns = runs(in: existing, weekStart: referenceStart)
+        let referenceTRIMP = load(referenceRuns.filter { $0.status == .completed })
+        let referenceMinutes = plannedWeeklyMinutes(referenceRuns)
+
+        let nextTarget: Int
+        if isDeloadWeek(closingWeekNumber), referenceMinutes > 0 {
+            // Coming out of a deload: return to the pre-deload level.
+            nextTarget = referenceMinutes
+        } else {
+            nextTarget = AdaptationEngine.nextWeekMinutes(
+                // First adaptive week (or a reference week with nothing done):
+                // treat the closing week as its own baseline.
+                lastWeekTRIMP: referenceTRIMP > 0 ? referenceTRIMP : thisWeekTRIMP,
+                thisWeekTRIMP: thisWeekTRIMP,
+                lastWeekMinutes: plannedMinutes,
+                runningFrequency: selectedDays.count,
+                completionRatio: completionRatio,
+                referenceMinutes: referenceMinutes > 0 ? referenceMinutes : nil,
+                isDeloadWeek: isDeloadWeek(nextWeekNumber)
+            )
+        }
+
         #if DEBUG
             print("[ADAPT] Derived user params — age=\(age), gender=\(derivedGender), maxHR=\(Int(derivedMaxHR))")
-            let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
-            print("[ADAPT] Week \(fmt.string(from: closingWeekStart)) TRIMP=\(String(format: "%.2f", thisWeekTRIMP))")
-            if !lastWeekRuns.isEmpty {
-                print("[ADAPT] Prev Week \(fmt.string(from: lastWeekStart)) TRIMP=\(String(format: "%.2f", lastWeekTRIMP))")
-            } else {
-                print("[ADAPT] No previous week; baseline TRIMP=")
-            }
+            print("[ADAPT] Week \(closingWeekNumber): TRIMP=\(String(format: "%.2f", thisWeekTRIMP)) ref=\(String(format: "%.2f", referenceTRIMP)) planned=\(plannedMinutes) done=\(completedMinutes) → week \(nextWeekNumber) target=\(nextTarget)\(isDeloadWeek(nextWeekNumber) ? " (deload)" : "")")
         #endif
 
-        let nextTarget = AdaptationEngine.nextWeekMinutes(
-            lastWeekTRIMP: lastWeekTRIMP,
-            thisWeekTRIMP: thisWeekTRIMP,
-            lastWeekMinutes: lastWeekMinutes,
-            runningFrequency: selectedDays.count
-        )
-        
         // Write the NEXT week (the current Monday window)
         let nextWeekStart = closingWeekStart.addingWeeks(1)
         let nextWeek = WeeklyPlanner.zone2Week(
@@ -296,6 +296,27 @@ private extension PlanMapper {
 }
 
 // MARK: - Week helpers
+
+extension PlanMapper {
+    /// Every 4th week of a plan is a deload (recovery) week.
+    static let deloadEveryNWeeks = 4
+
+    static func isDeloadWeek(_ weekNumber: Int) -> Bool {
+        weekNumber > 0 && weekNumber % deloadEveryNWeeks == 0
+    }
+}
+
+/// 1-based week number of `weekStart` relative to the plan's first Monday.
+private func weekNumber(of weekStart: Date, planStart: Date) -> Int {
+    let days = Calendar.current.dateComponents([.day], from: planStart, to: weekStart).day ?? 0
+    return Int((Double(days) / 7.0).rounded(.down)) + 1
+}
+
+/// Prescribed minutes of a week (template targets, whatever the status).
+private func plannedWeeklyMinutes(_ runs: [ScheduledRun]) -> Int {
+    let sec = runs.reduce(0) { $0 + ($1.template.targetDurationSec ?? 0) }
+    return Int((Double(sec) / 60.0).rounded())
+}
 
 private func runs(in plan: GeneratedPlan, weekStart: Date) -> [ScheduledRun] {
     let weekEnd = weekStart.addingDays(7)

@@ -146,12 +146,17 @@ enum PlanAdaptationHelper {
             hasLastWeek: !lastWeekRuns.isEmpty
         )
         
-        // Calculate recommended next week using adaptation engine
+        // Calculate recommended next week using adaptation engine.
+        // Base = the week being reviewed; reference = the week before it
+        // (caps an overshoot at +10% of that). NOTE: this sheet reviews the
+        // *current* week while the applied adaptation looks at the week that
+        // just closed; aligning the two is step 5 of the plan.
         let recommendedMinutes = AdaptationEngine.nextWeekMinutes(
             lastWeekTRIMP: lastWeekTRIMP,
             thisWeekTRIMP: thisWeekTRIMP,
-            lastWeekMinutes: lastWeekMinutes,
-            runningFrequency: ob?.trainingPrefs.daysPerWeek ?? 3
+            lastWeekMinutes: thisWeekMinutes,
+            runningFrequency: ob?.trainingPrefs.daysPerWeek ?? 3,
+            referenceMinutes: lastWeekRuns.isEmpty ? nil : lastWeekMinutes
         )
         
         return WeeklyPerformance(
