@@ -540,3 +540,109 @@ extension PlanSessionStore {
     }
 }
 #endif
+
+// MARK: - Run actions from the app (no watch needed)
+
+/// How a run felt, for runs logged by hand without heart-rate data. Used to
+/// estimate an average heart rate so the run still counts toward load.
+enum ManualEffort: String, CaseIterable, Identifiable {
+    case easy, steady, hard
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .easy: return "Easy"
+        case .steady: return "Steady"
+        case .hard: return "Hard"
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .easy: return "Could chat"
+        case .steady: return "Short sentences"
+        case .hard: return "A few words"
+        }
+    }
+
+    /// Share of max heart rate this effort usually means.
+    var shareOfMaxHR: Double {
+        switch self {
+        case .easy: return 0.65
+        case .steady: return 0.75
+        case .hard: return 0.85
+        }
+    }
+}
+
+extension PlanSessionStore {
+    /// Runs of the current training block (Home, plan overview).
+    var currentBlockRuns: [ScheduledRun] {
+        generatedPlan.map(PlanMapper.blockRuns(of:)) ?? []
+    }
+
+    var isCurrentBlockComplete: Bool {
+        generatedPlan.map { PlanMapper.isBlockComplete($0) } ?? false
+    }
+
+    /// The summary a hand-logged run produces (same path as a watch run).
+    static func manualSummary(
+        runID: String, durationSec: Int, distanceKm: Double, avgHR: Int?,
+        effort: ManualEffort, maxHR: Double
+    ) -> RunningSummary {
+        let hr = Double(avgHR ?? Int((maxHR * effort.shareOfMaxHR).rounded()))
+        let zone = WorkoutRecovery.zone(forHeartRate: hr, maxHR: maxHR)
+        var zones: [Int: Double] = [1: 0, 2: 0, 3: 0, 4: 0, 5: 0]
+        zones[zone] = Double(durationSec)
+        return RunningSummary(
+            id: runID,
+            totalTime: Double(durationSec),
+            totalDistance: distanceKm,
+            averageHeartRate: hr,
+            averagePace: distanceKm > 0 ? (Double(durationSec) / 60) / distanceKm : 0,
+            zoneDuration: zones,
+            startDate: nil  // keep the scheduled day
+        )
+    }
+
+    /// Marks a run done from the app (no watch, or the watch data got lost).
+    func logManualRun(id: String, durationSec: Int, distanceKm: Double, avgHR: Int?, effort: ManualEffort) {
+        guard durationSec > 0 else { return }
+        let summary = Self.manualSummary(
+            runID: id, durationSec: durationSec, distanceKm: distanceKm, avgHR: avgHR,
+            effort: effort, maxHR: TRIMP.maxHeartRate(for: OnboardingStore.load())
+        )
+        apply(summary: summary)
+    }
+
+    func skipRun(id: String) {
+        guard var run = allRuns.first(where: { $0.id == id }), run.status == .planned else { return }
+        run.status = .skipped
+        updateRun(run)
+    }
+
+    /// Undo a skip (only for today or later; past days stay skipped).
+    func restoreRun(id: String, now: Date = Date()) {
+        guard var run = allRuns.first(where: { $0.id == id }), run.status == .skipped,
+              run.date >= Calendar.current.startOfDay(for: now) else { return }
+        run.status = .planned
+        updateRun(run)
+    }
+
+    /// Starts the next training block and keeps onboarding in sync.
+    @discardableResult
+    func startNextBlock(goal: Plan, startDate: Date) -> Bool {
+        guard let plan = generatedPlan else { return false }
+        var onboarding = OnboardingStore.load() ?? OnboardingData()
+        if onboarding.trainingPrefs.selectedDays.isEmpty {
+            onboarding.trainingPrefs.selectedDays = PlanMapper.inferSelectedDays(from: plan)
+            onboarding.trainingPrefs.daysPerWeek = onboarding.trainingPrefs.selectedDays.count
+        }
+        guard let next = PlanMapper.nextBlock(after: plan, goal: goal, onboarding: onboarding, startDate: startDate)
+        else { return false }
+        onboarding.selectedPlan = goal
+        OnboardingStore.save(onboarding)
+        replacePlan(with: next)
+        return true
+    }
+}

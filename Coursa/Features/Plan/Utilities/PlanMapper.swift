@@ -38,19 +38,28 @@ enum PlanMapper {
         else { return nil }
 
         let days = data.trainingPrefs.selectedDays
-        let totalWeeks = planLengthWeeks(for: selectedPlan)
         let level = FitnessLevel(personalBest: data.personalBest)
-        let startMinutes = days.count * level.sessionMinutes
-        let targets = weeklyMinutesCurve(start: startMinutes, weeks: totalWeeks, plan: selectedPlan)
         // New users have no run history yet, so this is the 7:30/km fallback;
         // distances are re-estimated as real runs come in.
-        let pace = PaceRecommendationHelper.fallbackPaceSecondsPerKm
+        let block = buildBlock(
+            plan: selectedPlan, days: days, startMinutes: days.count * level.sessionMinutes,
+            startDate: data.startDate, pace: PaceRecommendationHelper.fallbackPaceSecondsPerKm
+        )
+        return GeneratedPlan(plan: selectedPlan, runs: block.runs, weeklyTargetMinutes: block.targets)
+    }
 
-        // Start on the chosen day itself: runs before it are dropped. If the
-        // start week has no selected day left, the plan starts next Monday.
-        let start = Calendar.current.startOfDay(for: data.startDate)
+    /// One training block: weekly targets from `startMinutes`, built week by
+    /// week from the week of `startDate`. Runs before the start day are
+    /// dropped; if the start week has no selected day left, the block
+    /// starts next Monday.
+    static func buildBlock(
+        plan: Plan, days: Set<Int>, startMinutes: Int, startDate: Date, pace: Double?
+    ) -> (runs: [ScheduledRun], targets: [Int], planStart: Date) {
+        let totalWeeks = planLengthWeeks(for: plan)
+        let targets = weeklyMinutesCurve(start: startMinutes, weeks: totalWeeks, plan: plan)
+        let start = Calendar.current.startOfDay(for: startDate)
         var planStart = start.mondayFloor()
-        if buildWeek(plan: selectedPlan, weekNumber: 1, totalWeeks: totalWeeks, planStart: planStart,
+        if buildWeek(plan: plan, weekNumber: 1, totalWeeks: totalWeeks, planStart: planStart,
                      selectedDays: days, minutes: targets[0], pace: pace)
             .allSatisfy({ $0.date < start }) {
             planStart = planStart.addingWeeks(1)
@@ -58,11 +67,74 @@ enum PlanMapper {
 
         var runs: [ScheduledRun] = []
         for w in 1...totalWeeks {
-            runs += buildWeek(plan: selectedPlan, weekNumber: w, totalWeeks: totalWeeks, planStart: planStart,
+            runs += buildWeek(plan: plan, weekNumber: w, totalWeeks: totalWeeks, planStart: planStart,
                               selectedDays: days, minutes: targets[w - 1], pace: pace)
                 .filter { $0.date >= start }
         }
-        return GeneratedPlan(plan: selectedPlan, runs: runs, weeklyTargetMinutes: targets)
+        return (runs, targets, planStart)
+    }
+
+    // === Next block (after a plan is finished) ===
+
+    /// A new block for `goal` that starts from what the runner actually
+    /// reached: 90% of their best completed week in the last 4 weeks of the
+    /// block (falls back to the personal-best level). Earlier runs stay as
+    /// history; unfinished planned runs from the start day on are dropped.
+    static func nextBlock(
+        after existing: GeneratedPlan, goal: Plan, onboarding: OnboardingData, startDate: Date
+    ) -> GeneratedPlan? {
+        let days = onboarding.trainingPrefs.selectedDays.isEmpty
+            ? inferSelectedDays(from: existing, now: startDate)
+            : onboarding.trainingPrefs.selectedDays
+        guard !days.isEmpty else { return nil }
+        let fallback = days.count * FitnessLevel(personalBest: onboarding.personalBest).sessionMinutes
+        let startMinutes = nextBlockStartMinutes(after: existing, days: days.count, fallback: fallback)
+        let block = buildBlock(
+            plan: goal, days: days, startMinutes: startMinutes, startDate: startDate,
+            pace: PaceRecommendationHelper.recommendedPaceSecondsPerKm(plan: existing)
+        )
+        let firstNewDay = Calendar.current.startOfDay(for: startDate)
+        let history = existing.runs.filter { $0.date < firstNewDay || $0.status != .planned }
+        return GeneratedPlan(
+            plan: goal,
+            runs: (history + block.runs).sorted { $0.date < $1.date },
+            weeklyTargetMinutes: block.targets,
+            blockStartDate: block.planStart
+        )
+    }
+
+    static func nextBlockStartMinutes(after plan: GeneratedPlan, days: Int, fallback: Int) -> Int {
+        let runs = blockRuns(of: plan)
+        guard let last = runs.map(\.date).max()?.mondayFloor() else { return fallback }
+        let best = (0..<4).map { back -> Int in
+            let week = runs.filter {
+                $0.status == .completed && $0.date >= last.addingWeeks(-back) && $0.date < last.addingWeeks(1 - back)
+            }
+            return WeeklyPlanner.estimatedWeeklyMinutes(from: week)
+        }.max() ?? 0
+        guard best > 0 else { return fallback }
+        return max(days * 20, Int((Double(best) * 0.9).rounded()))
+    }
+
+    /// Runs of the current block (everything for a first block).
+    static func blockRuns(of plan: GeneratedPlan) -> [ScheduledRun] {
+        guard let start = plan.blockStartDate?.mondayFloor() else { return plan.runs }
+        return plan.runs.filter { $0.date >= start }
+    }
+
+    /// The block is done once nothing is left to run: every run is
+    /// completed/skipped, or its last run day is over.
+    static func isBlockComplete(_ plan: GeneratedPlan, now: Date = Date()) -> Bool {
+        let runs = blockRuns(of: plan)
+        guard let lastDay = runs.map(\.date).max() else { return false }
+        if runs.allSatisfy({ $0.status != .planned }) { return true }
+        return Calendar.current.startOfDay(for: now) > Calendar.current.startOfDay(for: lastDay)
+    }
+
+    /// Monday of week 1 of the current block.
+    static func planStart(of plan: GeneratedPlan) -> Date? {
+        if let start = plan.blockStartDate { return start.mondayFloor() }
+        return plan.runs.map(\.date).min()?.mondayFloor()
     }
 
     // === Manage Plan / schedule change (preserve past) ===
@@ -74,7 +146,7 @@ enum PlanMapper {
     ) -> GeneratedPlan {
         let todayStart = Calendar.current.startOfDay(for: today)
         let plan = newPlan ?? existing.plan
-        guard let planStart = existing.runs.map(\.date).min()?.mondayFloor() else {
+        guard let planStart = planStart(of: existing) else {
             return existing
         }
         let targets = weeklyTargets(of: existing)
@@ -86,7 +158,8 @@ enum PlanMapper {
             existing: existing, plan: plan, planStart: planStart, fromWeek: fromWeek,
             targets: targets, selectedDays: newSelectedDays, today: todayStart, pace: pace
         )
-        return GeneratedPlan(plan: plan, runs: rebuilt, weeklyTargetMinutes: targets)
+        return GeneratedPlan(plan: plan, runs: rebuilt, weeklyTargetMinutes: targets,
+                             blockStartDate: existing.blockStartDate)
     }
 
     // === Weekly adaptation application ===
@@ -104,7 +177,7 @@ enum PlanMapper {
         now: Date = Date()
     ) -> GeneratedPlan {
         guard !selectedDays.isEmpty,
-              let planStart = existing.runs.map(\.date).min()?.mondayFloor()
+              let planStart = planStart(of: existing)
         else { return existing }
         let closingWeekStart = rawClosingWeekStart.mondayFloor()
         let closing = planWeekNumber(of: closingWeekStart, planStart: planStart)
@@ -123,7 +196,7 @@ enum PlanMapper {
         // Compute TRIMP using real user metrics (age -> maxHR, gender, avgHR per run)
         let ob = onboarding ?? OnboardingStore.load()
         let age = ob?.personalInfo.age ?? 0
-        let derivedMaxHR: Double = age > 0 ? Double(220 - age) : 200 // fallback if missing
+        let derivedMaxHR = TRIMP.maxHeartRate(for: ob)  // user's own value, else 220 − age
         let derivedGender: TRIMPGender = {
             let g = (ob?.personalInfo.gender ?? "").lowercased()
             if g.hasPrefix("fem") { return .female } else { return .male }
@@ -195,7 +268,8 @@ enum PlanMapper {
             today: Calendar.current.startOfDay(for: now),
             pace: PaceRecommendationHelper.recommendedPaceSecondsPerKm(plan: existing)
         )
-        return GeneratedPlan(plan: existing.plan, runs: rebuilt, weeklyTargetMinutes: targets)
+        return GeneratedPlan(plan: existing.plan, runs: rebuilt, weeklyTargetMinutes: targets,
+                             blockStartDate: existing.blockStartDate)
     }
 
     /// Adapts after the previous Monday week (the one that closed before
@@ -318,7 +392,7 @@ extension PlanMapper {
     /// the curve from the last of them. At least 8 weeks either way.
     static func weeklyTargets(of plan: GeneratedPlan) -> [Int] {
         if let stored = plan.weeklyTargetMinutes, !stored.isEmpty { return stored }
-        guard let first = plan.runs.map(\.date).min()?.mondayFloor(),
+        guard let first = planStart(of: plan),
               let last = plan.runs.map(\.date).max()?.mondayFloor()
         else { return [] }
         let spanWeeks = planWeekNumber(of: last, planStart: first)
@@ -347,7 +421,7 @@ extension PlanMapper {
 extension PlanMapper {
     /// 1-based plan week containing `date` (week 1 = week of the first run).
     static func weekNumber(containing date: Date, in plan: GeneratedPlan) -> Int? {
-        guard let planStart = plan.runs.map(\.date).min()?.mondayFloor() else { return nil }
+        guard let planStart = planStart(of: plan) else { return nil }
         return planWeekNumber(of: date.mondayFloor(), planStart: planStart)
     }
 

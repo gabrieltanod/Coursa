@@ -15,7 +15,7 @@ struct PlanScheduleView: View {
         if let generated = planSession.generatedPlan
             ?? UserDefaultsPlanStore.shared.load()
         {
-            let allRuns = generated.runs.sorted { $0.date < $1.date }
+            let allRuns = PlanMapper.blockRuns(of: generated).sorted { $0.date < $1.date }
             let weekGroups = groupByWeek(allRuns)
 
             ScrollView {

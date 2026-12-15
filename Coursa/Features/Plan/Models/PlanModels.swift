@@ -27,6 +27,28 @@ struct GeneratedPlan: Codable, Equatable, Hashable {
     /// first run). Optional so plans saved before this field still decode;
     /// for those the targets are derived from the runs.
     var weeklyTargetMinutes: [Int]? = nil
+    /// Start of the current training block. Runs before it are history from
+    /// earlier blocks (kept for statistics); week 1 is this date's week.
+    /// nil for the first block (week 1 = week of the first run).
+    var blockStartDate: Date? = nil
+}
+
+extension Plan {
+    /// Name without the leading emoji ("Half Marathon Prep").
+    var title: String {
+        let parts = rawValue.split(separator: " ", maxSplits: 1)
+        return parts.count == 2 ? String(parts[1]) : rawValue
+    }
+
+    /// One line on what the block does, for pickers.
+    var pitch: String {
+        switch self {
+        case .baseBuilder: return "Build the habit with easy Zone 2 runs."
+        case .endurance: return "Go longer, comfortably, week after week."
+        case .speed: return "Add tempo and interval work to get faster."
+        case .halfMarathonPrep: return "10 weeks to 21.1 km, finishing with a taper."
+        }
+    }
 }
 
 

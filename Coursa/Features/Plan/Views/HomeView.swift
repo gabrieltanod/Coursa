@@ -17,6 +17,7 @@ struct HomeView: View {
     @State private var showDynamicPlanCard: Bool = !UserDefaults.standard.bool(forKey: "dynamicPlanCardDismissed")
     @State private var showPlanSchedule = false
     @State private var showReviewSheet = false
+    @State private var showPlanComplete = false
     private var calendar: Calendar {
         var cal = Calendar.current
         cal.firstWeekday = 2 // Monday
@@ -29,6 +30,15 @@ struct HomeView: View {
     private var shouldShowAdjustCard: Bool {
         guard let plan = planSession.generatedPlan else { return false }
         return AdaptationCoordinator.pendingReviewWeek(plan: plan, now: Date()) != nil
+    }
+
+    /// The review is for last week → the changes start this week.
+    private var adjustCardCopy: String {
+        let reviewWeek = planSession.generatedPlan.flatMap {
+            AdaptationCoordinator.pendingReviewWeek(plan: $0, now: Date())
+        }
+        let appliesFrom = (reviewWeek.map { $0 < Date().mondayFloor() } ?? false) ? "this week" : "next week"
+        return "We adapt your plan to better fit your performance. These changes start \(appliesFrom) and carry through the rest of your plan. Take a quick moment to review and confirm."
     }
 
     var body: some View {
@@ -56,6 +66,10 @@ struct HomeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
 
+                        if planSession.isCurrentBlockComplete {
+                            planCompleteCard
+                        }
+
                         if shouldShowAdjustCard {
                             SmallCard {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -64,9 +78,7 @@ struct HomeView: View {
                                         .fontWeight(.medium)
                                         .foregroundColor(Color("white-500"))
 
-                                    Text(
-                                        "We adapt your plan to better fit your performance. These changes will assist you for next week’s plan. Take a quick moment to review and confirm."
-                                    )
+                                    Text(adjustCardCopy)
                                     .font(.custom("Helvetica Neue", size: 15, relativeTo: .body))
                                     .fontWeight(.medium)
                                     .foregroundColor(
@@ -105,7 +117,7 @@ struct HomeView: View {
 
                         Divider()
 
-                        let weekRuns = planSession.allRuns.filter {
+                        let weekRuns = planSession.currentBlockRuns.filter {
                             calendar.isDate(
                                 $0.date,
                                 equalTo: vm.selectedDate,
@@ -166,7 +178,7 @@ struct HomeView: View {
                         }
                     } else {
                         // Set selectedDate to the first run in the plan
-                        if let firstDate = stored.runs.sorted(by: {
+                        if let firstDate = PlanMapper.blockRuns(of: stored).sorted(by: {
                             $0.date < $1.date
                         }).first?.date {
                             vm.selectedDate = firstDate
@@ -198,13 +210,17 @@ struct HomeView: View {
                     }
                 } else {
                     // Set selectedDate to the first run in the plan
-                    if let firstDate = plan.runs.sorted(by: {
+                    if let firstDate = PlanMapper.blockRuns(of: plan).sorted(by: {
                         $0.date < $1.date
                     }).first?.date {
                         vm.selectedDate = firstDate
                         selectedWeekIndex = 0
                     }
                 }
+            }
+            .fullScreenCover(isPresented: $showPlanComplete) {
+                PlanCompleteView()
+                    .environmentObject(planSession)
             }
             .sheet(isPresented: $showReviewSheet) {
                 Group {
@@ -350,6 +366,48 @@ struct HomeView: View {
         }
     }
 
+    private var planCompleteCard: some View {
+        SmallCard(backgroundColor: Color("black-450")) {
+            HStack(alignment: .top, spacing: 14) {
+                ZStack {
+                    Circle()
+                        .stroke(Color("green-500"), lineWidth: 4)
+                    Image("PlanRocketWhite")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 24, height: 24)
+                }
+                .frame(width: 48, height: 48)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Plan complete")
+                        .font(.custom("Helvetica Neue", size: 20, relativeTo: .title3))
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color("white-500"))
+                    Text("You finished \(planSession.generatedPlan?.plan.title ?? "your plan"). See how far you came and pick your next block.")
+                        .font(.custom("Helvetica Neue", size: 15, relativeTo: .body))
+                        .foregroundColor(Color("white-700"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                showPlanComplete = true
+            } label: {
+                Text("See your recap")
+                    .font(.custom("Helvetica Neue", size: 15, relativeTo: .body))
+                    .fontWeight(.medium)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(Color("green-500")))
+                    .foregroundColor(.black)
+            }
+            .padding(.top, 16)
+            .buttonStyle(.plain)
+        }
+    }
+
     private var dynamicPlanCard: some View {
         SmallCard {
             VStack(alignment: .leading, spacing: 12) {
@@ -435,6 +493,8 @@ struct HomeView: View {
                                         return "long"  // asset for Long Run
                                     case .easy:
                                         return "easy"  // asset for Easy Run
+                                    case .tempo, .intervals:
+                                        return "orange-500"  // hard sessions
                                     default:
                                         return "maf"  // asset for MAF / other runs
                                     }
@@ -489,7 +549,8 @@ struct HomeView: View {
     // Weeks from first plan week to last plan week, each exactly 7 days.
     // No pre-plan weeks → no empty calendar before your plan.
     private var calendarWeeks: [[Date]] {
-        let runs = planSession.allRuns.sorted { $0.date < $1.date }
+        // Current block only: earlier blocks are history (Statistics).
+        let runs = planSession.currentBlockRuns.sorted { $0.date < $1.date }
 
         guard let firstRunDate = runs.first?.date,
             let lastRunDate = runs.last?.date

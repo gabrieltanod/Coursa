@@ -37,7 +37,7 @@ struct PlanGeneratedSheetView: View {
                 )
             
             VStack(alignment: .leading, spacing: 20){
-                Text("Endurance Training Plan")
+                Text("\(planSession.generatedPlan?.plan.title ?? "Endurance") Training Plan")
                     .font(.custom("Helvetica Neue", size: 28))
                     .foregroundColor(Color.white)
                     .bold()

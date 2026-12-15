@@ -41,7 +41,8 @@ final class StatisticsViewModel: ObservableObject {
     private func recalculateStatistics() {
         let allRuns = planSession.allRuns.sorted { $0.date < $1.date }
         
-        calculatePlanProgress(allRuns: allRuns)
+        // Progress is for the current block; history and weekly numbers use everything.
+        calculatePlanProgress(allRuns: planSession.currentBlockRuns.sorted { $0.date < $1.date })
         
         calculateWeeklyMetrics(allRuns: allRuns)
         

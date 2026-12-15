@@ -42,6 +42,15 @@ struct PlanDetailView: View {
     @ObservedObject var syncService = SyncService.shared
     @State private var plan: RunningPlan?
     @EnvironmentObject private var planSession: PlanSessionStore
+    @State private var showLogSheet = false
+
+    /// The run as it is now in the store (status changes while this is open).
+    private var liveRun: ScheduledRun {
+        planSession.allRuns.first { $0.id == run.id } ?? run
+    }
+    private var isToday: Bool { Calendar.current.isDateInToday(run.date) }
+    private var isPast: Bool { run.date < Calendar.current.startOfDay(for: Date()) }
+    private var isQuality: Bool { run.template.kind == .tempo || run.template.kind == .intervals }
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -90,7 +99,9 @@ struct PlanDetailView: View {
                                     SmallCard(backgroundColor: Color("black-300")) {
                                         HStack {
                                             Spacer()
-                                            Text("You cannot begin this plan until its scheduled date.")
+                                            Text(isPast
+                                                 ? (liveRun.status == .skipped ? "You skipped this run." : "This day has passed. Ran it anyway?")
+                                                 : "You cannot begin this plan until its scheduled date.")
                                                 .font(.custom("Helvetica Neue", size: 16))
                                                 .fontWeight(.regular)
                                                 .lineLimit(1)
@@ -109,6 +120,9 @@ struct PlanDetailView: View {
 
                     // Body content
                     VStack(alignment: .leading, spacing: 24) {
+                        if isQuality {
+                                qualityCards
+                        } else {
                         HStack(spacing: 8) {
                             SmallCard {
                                 VStack(alignment: .leading) {
@@ -164,6 +178,7 @@ struct PlanDetailView: View {
                                     .bold()
                             }
                         }
+                        }
 
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Description")
@@ -178,7 +193,7 @@ struct PlanDetailView: View {
                     }
                     .padding(.horizontal, 24)
                 }
-                .padding(.bottom, 142)
+                .padding(.bottom, 190)
             }
 
             if Calendar.current.isDate(plan?.date ?? Date.distantPast, inSameDayAs: Date()) {
@@ -195,10 +210,21 @@ struct PlanDetailView: View {
                         }
                     }
                     .buttonStyle(CustomButtonStyle(isDisabled: !Calendar.current.isDate(plan?.date ?? Date.distantPast, inSameDayAs: Date())))
-                    .padding(.bottom, 40)
+                    .disabled(liveRun.status == .skipped)
+                    .opacity(liveRun.status == .skipped ? 0.4 : 1)
+
+                    secondaryActions
+                        .padding(.bottom, 32)
                 }
                 .frame(maxWidth: .infinity)
 
+            } else if isPast && liveRun.status != .completed {
+                VStack {
+                    Button("Log this run") { showLogSheet = true }
+                        .buttonStyle(CustomButtonStyle(isDisabled: false))
+                        .padding(.bottom, 40)
+                }
+                .frame(maxWidth: .infinity)
             }
             
             if isCountingDown {
@@ -240,6 +266,10 @@ struct PlanDetailView: View {
             }
         }
         .ignoresSafeArea()
+        .sheet(isPresented: $showLogSheet) {
+            LogRunSheet(run: liveRun, onLogged: { dismiss() })
+                .presentationDetents([.large])
+        }
         .sheet(isPresented: $showingInfoSheet) {
             RunningNotesModalView()
                 .presentationDetents([.fraction(0.35)])
@@ -284,10 +314,72 @@ struct PlanDetailView: View {
         }
     }
 
+    // Skip / log without the watch / undo, under "Let's go!"
+    @ViewBuilder
+    private var secondaryActions: some View {
+        HStack(spacing: 24) {
+            if liveRun.status == .skipped {
+                Button {
+                    planSession.restoreRun(id: run.id)
+                    UISelectionFeedbackGenerator().selectionChanged()
+                } label: {
+                    Label("Skipped · Undo", systemImage: "arrow.uturn.backward")
+                }
+            } else {
+                Button {
+                    showLogSheet = true
+                } label: {
+                    Label("Log without Watch", systemImage: "square.and.pencil")
+                }
+                Button {
+                    planSession.skipRun(id: run.id)
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                } label: {
+                    Label("Skip", systemImage: "forward.end")
+                }
+            }
+        }
+        .font(.custom("Helvetica Neue", size: 15))
+        .foregroundColor(Color("white-700"))
+        .buttonStyle(.plain)
+        .padding(.top, 12)
+    }
+
+    /// Tempo / interval runs are about effort, not a conversational pace.
+    private var qualityCards: some View {
+        let zone = run.template.targetHRZone?.rawValue ?? 3
+        return HStack(spacing: 8) {
+            SmallCard {
+                Text(run.template.kind == .tempo ? "Hold steady in" : "Hard bursts in")
+                    .lineLimit(2, reservesSpace: true)
+                    .font(.custom("Helvetica Neue", size: 16))
+                    .foregroundColor(.white)
+                Spacer()
+                Text("Zone \(zone)")
+                    .font(.custom("Helvetica Neue", size: 28))
+                    .foregroundColor(Color("orange-500"))
+                    .bold()
+            }
+            SmallCard {
+                Text("Effort")
+                    .lineLimit(2, reservesSpace: true)
+                    .font(.custom("Helvetica Neue", size: 16))
+                    .foregroundColor(.white)
+                Spacer()
+                Text(run.template.kind == .tempo ? "Comfortably hard" : "Hard, then easy")
+                    .font(.custom("Helvetica Neue", size: 20))
+                    .foregroundColor(Color("orange-500"))
+                    .bold()
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+    }
+
     // Metrics row under title
     private var metricsRow: some View {
         HStack(spacing: 20) {
-            if plan?.kind == .maf {
+            if plan?.kind == .maf || isQuality || run.template.targetDistanceKm == nil {
                 if let duration = run.template.targetDurationSec {
                     Label {
                         Text("\(duration/60) min")
@@ -298,7 +390,7 @@ struct PlanDetailView: View {
             } else {
                 if let distance = run.template.targetDistanceKm {
                     Label {
-                        Text("\(Int(distance)) km")
+                        Text(distance < 10 ? String(format: "%.1f km", distance) : "\(Int(distance.rounded())) km")
                     } icon: {
                         Image("distance-icon")
                     }
@@ -345,9 +437,9 @@ struct PlanDetailView: View {
         case .maf:
             return Color("maf")
         case .tempo:
-            return Color("maf")
+            return Color("orange-500")
         case .intervals:
-            return Color("maf")
+            return Color("orange-700")
         case .recovery:
             return Color("easy")
         }
