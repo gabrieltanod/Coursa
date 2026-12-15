@@ -60,11 +60,35 @@ class WorkoutManager: NSObject, ObservableObject{
     }
     
     private var hapticTimer: Timer?
+
+    /// True while heart rate is above the current run's target zone. Drives
+    /// the alert overlay and the haptics.
+    @Published var isAboveTargetZone = false
+
+    /// Highest zone the current run allows: its target zone (tempo = 3,
+    /// intervals = 4), Zone 2 when unknown. Alerts used to fire above
+    /// Zone 2 for every run, so tempo/interval runs buzzed every 30 s.
+    var targetZoneCeiling: Int {
+        let synced = syncService?.plan
+        let plan = (synced != nil && (currentRunId == nil || synced?.id == currentRunId)) ? synced : currentPlan
+        return Self.zoneCeiling(for: plan?.targetHRZone)
+    }
+
+    static func zoneCeiling(for target: HRZone?) -> Int {
+        target?.rawValue ?? HRZone.z2.rawValue
+    }
+
+    static func isAboveTarget(zone: Int, ceiling: Int) -> Bool {
+        zone > ceiling
+    }
     
     // MARK: - Plan tracking
     @Published var isCountingDown = false
     @Published var countdownValue = 3
     @Published var isRunning = false
+    /// Workout paused (HealthKit session paused too, so pauses don't count
+    /// toward time, pace or zone time).
+    @Published var isPaused = false
     
     private var countdownTimer: Timer?
     
@@ -106,6 +130,32 @@ class WorkoutManager: NSObject, ObservableObject{
         }
     }
     
+    // MARK: Pause / resume
+
+    func pauseWorkout() {
+        guard isRunning, !isPaused else { return }
+        workoutSession?.pause()
+        isPaused = true
+        hapticTimer?.invalidate()
+        hapticTimer = nil
+        isAboveTargetZone = false
+        saveSnapshot(force: true)
+    }
+
+    func resumeWorkout() {
+        guard isRunning, isPaused else { return }
+        workoutSession?.resume()
+        isPaused = false
+        // Don't count the pause as time in whatever zone came before it.
+        lastSampleDate = nil
+    }
+
+    /// Active (not paused) workout time so far.
+    var activeElapsedTime: TimeInterval {
+        if let builder = workoutBuilder { return builder.elapsedTime(at: Date()) }
+        return workoutStartDate.map { Date().timeIntervalSince($0) } ?? 0
+    }
+
     // MARK: Start Running Session
     func startWorkout() {
         
@@ -144,7 +194,7 @@ class WorkoutManager: NSObject, ObservableObject{
             let startDate = Date()
             self.workoutStartDate = startDate
             workoutSession?.startActivity(with: startDate)
-            workoutBuilder?.beginCollection(withStart: Date()) {
+            workoutBuilder?.beginCollection(withStart: startDate) {
                 (success, error) in
                 if !success {
                     print(
@@ -152,6 +202,15 @@ class WorkoutManager: NSObject, ObservableObject{
                     )
                 }
             }
+            // Tag the HealthKit workout with the plan's run id, so the iPhone
+            // can still complete the right run from Health if the summary
+            // never arrives.
+            if let runId = currentRunId {
+                workoutBuilder?.addMetadata([Self.runIDMetadataKey: runId]) { _, error in
+                    if let error { print("Watch: ⚠️ addMetadata failed: \(error.localizedDescription)") }
+                }
+            }
+            saveSnapshot(force: true)
             
             DispatchQueue.main.async {
                 self.workoutIsActive = true
@@ -187,10 +246,14 @@ class WorkoutManager: NSObject, ObservableObject{
         // 3. Clean up timers
         hapticTimer?.invalidate()
         hapticTimer = nil
+        Self.clearSnapshot()
         
         // 4. Validation
+        // Active time: pauses excluded.
         let totalTime: TimeInterval
-        if let start = self.workoutStartDate {
+        if let builder = workoutBuilder {
+            totalTime = builder.elapsedTime(at: endDate)
+        } else if let start = self.workoutStartDate {
             totalTime = endDate.timeIntervalSince(start)
         } else {
             totalTime = 0
@@ -223,6 +286,7 @@ class WorkoutManager: NSObject, ObservableObject{
             self.finalSummary = summary
             self.showingSummary = true
             self.isRunning = false
+            self.isPaused = false
             self.isCountingDown = false
         }
         
@@ -248,6 +312,8 @@ class WorkoutManager: NSObject, ObservableObject{
         elevationGain = 0
         lastAltitude = 0
         currentZone = 1
+        isAboveTargetZone = false
+        isPaused = false
         zoneDurationTracker = [1: 0, 2: 0, 3: 0, 4: 0, 5: 0]
         lastSampleDate = nil
         hapticTimer?.invalidate()
@@ -326,12 +392,18 @@ class WorkoutManager: NSObject, ObservableObject{
     
     private func checkZoneAlerts(newHR: Double) {
         let newZone = calculateZone(from: newHR)
-        
-        DispatchQueue.main.async {
-            self.currentZone = newZone
+        guard !isPaused else {
+            DispatchQueue.main.async { self.currentZone = newZone }
+            return
         }
         
-        if newZone > 2 {
+        let above = Self.isAboveTarget(zone: newZone, ceiling: targetZoneCeiling)
+        DispatchQueue.main.async {
+            self.currentZone = newZone
+            self.isAboveTargetZone = above
+        }
+        
+        if above {
             if hapticTimer == nil {
                 
                 playHighZoneHaptic()
@@ -361,7 +433,7 @@ class WorkoutManager: NSObject, ObservableObject{
     }
     
     func processHeartRate(_ stats: HKStatistics) {
-        guard isRunning else { return }
+        guard isRunning, !isPaused else { return }
         guard let quantity = stats.mostRecentQuantity() else { return }
         
         let heartRate = quantity.doubleValue(for: HKUnit(from: "count/min"))
@@ -381,6 +453,85 @@ class WorkoutManager: NSObject, ObservableObject{
         let zone = calculateZone(from: heartRate)
         
         zoneDurationTracker[zone, default: 0] += dt ?? 0.0
+        saveSnapshot()
+    }
+
+    // MARK: - Crash recovery
+
+    /// Metadata key holding the plan's run id on the HealthKit workout.
+    static let runIDMetadataKey = "CoursaRunID"
+    private static let snapshotKey = "coursa.watch.activeWorkout"
+    private var lastSnapshotSave: Date?
+
+    /// What HealthKit doesn't keep for us: the run id, the plan and the zone
+    /// time so far. Saved during the workout so a crash doesn't lose them.
+    struct ActiveWorkoutSnapshot: Codable, Equatable {
+        var runID: String?
+        var plan: RunningPlan?
+        var zones: [Int: Double]
+        var startDate: Date?
+    }
+
+    private func saveSnapshot(force: Bool = false, defaults: UserDefaults = .standard) {
+        let now = Date()
+        if !force, let last = lastSnapshotSave, now.timeIntervalSince(last) < 15 { return }
+        lastSnapshotSave = now
+        let snapshot = ActiveWorkoutSnapshot(
+            runID: currentRunId, plan: currentPlan,
+            zones: zoneDurationTracker, startDate: workoutStartDate
+        )
+        if let data = try? JSONEncoder().encode(snapshot) {
+            defaults.set(data, forKey: Self.snapshotKey)
+        }
+    }
+
+    static func loadSnapshot(defaults: UserDefaults = .standard) -> ActiveWorkoutSnapshot? {
+        guard let data = defaults.data(forKey: snapshotKey) else { return nil }
+        return try? JSONDecoder().decode(ActiveWorkoutSnapshot.self, from: data)
+    }
+
+    static func clearSnapshot(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: snapshotKey)
+    }
+
+    /// Picks the running workout back up after the app was killed or
+    /// crashed mid-run (watchOS relaunches the app for this). Without it the
+    /// whole run was lost.
+    func recoverActiveWorkout() {
+        healthStore.recoverActiveWorkoutSession { session, error in
+            guard let session else {
+                if let error { print("Watch: no workout to recover (\(error.localizedDescription))") }
+                return
+            }
+            DispatchQueue.main.async { self.attachRecovered(session: session) }
+        }
+    }
+
+    private func attachRecovered(session: HKWorkoutSession) {
+        guard workoutSession == nil else { return }  // already running normally
+        let builder = session.associatedWorkoutBuilder()
+        if builder.dataSource == nil {
+            builder.dataSource = HKLiveWorkoutDataSource(
+                healthStore: healthStore, workoutConfiguration: session.workoutConfiguration
+            )
+        }
+        builder.delegate = self
+        workoutSession = session
+        workoutBuilder = builder
+
+        let snapshot = Self.loadSnapshot()
+        currentRunId = snapshot?.runID ?? builder.metadata[Self.runIDMetadataKey] as? String
+        if currentPlan == nil { currentPlan = snapshot?.plan }
+        zoneDurationTracker = snapshot?.zones ?? [1: 0, 2: 0, 3: 0, 4: 0, 5: 0]
+        workoutStartDate = snapshot?.startDate ?? session.startDate ?? builder.startDate
+        if let km = builder.statistics(for: HKQuantityType(.distanceWalkingRunning))?
+            .sumQuantity()?.doubleValue(for: .meterUnit(with: .kilo)) {
+            distance = km
+        }
+        isPaused = session.state == .paused
+        isRunning = true
+        workoutIsActive = true
+        print("Watch: ♻️ Recovered workout for run \(currentRunId ?? "unknown")")
     }
     
 }
@@ -465,11 +616,8 @@ extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
         }
         
         DispatchQueue.main.async {
-            if let start = self.workoutStartDate {
-                currentDuration = Date().timeIntervalSince(start)
-            } else {
-                currentDuration = 0
-            }
+            // Active time, so a pause doesn't make the average pace slower.
+            currentDuration = self.workoutStartDate == nil ? 0 : workoutBuilder.elapsedTime(at: Date())
             
             if currentTotalDistance > 0 {
                 let totalTimeInMinutes = currentDuration / 60.0

@@ -54,8 +54,11 @@ struct RunningSessionView: View {
                 start()
             }
             
-            if workoutManager.currentZone > 2 {
-                AlertHRZoneView()
+            if workoutManager.isAboveTargetZone {
+                AlertHRZoneView(
+                    ceiling: workoutManager.targetZoneCeiling,
+                    recommendedPace: workoutManager.syncService?.plan?.recPace
+                )
                     .zIndex(1)
             }
             
@@ -64,6 +67,13 @@ struct RunningSessionView: View {
     }
     
     func start() {
+        // Continue from the workout's real active time (matters after a
+        // crash recovery or when the view is re-created mid-run).
+        timeElapsed = workoutManager.activeElapsedTime
+        if workoutManager.isPaused {
+            isRunning = false
+            return
+        }
         isRunning = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) {_ in

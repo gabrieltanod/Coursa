@@ -53,7 +53,16 @@ struct ControlPageView: View {
     }
     
     func toggleStartPause() {
-        if isRunning { pause() } else { start() }
+        // Pause / resume the HealthKit workout too (it used to keep running,
+        // so paused minutes counted toward time, pace and zones).
+        if isRunning {
+            pause()
+            workoutManager.pauseWorkout()
+        } else {
+            timeElapsed = workoutManager.activeElapsedTime
+            start()
+            workoutManager.resumeWorkout()
+        }
         isRunning.toggle()
     }
     
