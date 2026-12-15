@@ -349,20 +349,27 @@ class WorkoutManager: NSObject, ObservableObject{
         countdownTimer?.invalidate()
         
         print("Watch: ⏳ Starting Countdown...")
+        // The tap lands with the number on screen: "3" now, then 2, 1, go.
+        // (It used to fire one beat late, and "go" waited for the HealthKit
+        // session to be set up.)
+        WKInterfaceDevice.current().play(.click)
         
-        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { timer in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
             if self.countdownValue > 1 {
                 self.countdownValue -= 1
-                // You can play a haptic here if you want
                 WKInterfaceDevice.current().play(.click)
             } else {
-                // Countdown finished
                 timer.invalidate()
+                WKInterfaceDevice.current().play(.start)
                 self.isCountingDown = false
                 self.startWorkout()
-                WKInterfaceDevice.current().play(.start)
             }
         }
+        timer.tolerance = 0
+        // .common so touches or crown scrolling don't hold the timer back.
+        RunLoop.main.add(timer, forMode: .common)
+        countdownTimer = timer
     }
     
     func sendSummaryToiOS(_ summary: RunningSummary) {
