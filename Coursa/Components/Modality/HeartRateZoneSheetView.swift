@@ -6,7 +6,7 @@ struct HeartRateZoneSheetView: View {
     private var maxHeartRate: Double {
         // Load user's age from OnboardingStore and calculate their maxHR
         if let onboardingData = OnboardingStore.load() {
-            return TRIMP.maxHeartRate(fromAge: onboardingData.personalInfo.age)
+            return TRIMP.maxHeartRate(for: onboardingData)
         } else {
             return 190.0  // fallback if no onboarding data
         }

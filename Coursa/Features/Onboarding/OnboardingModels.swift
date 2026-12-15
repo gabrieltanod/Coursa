@@ -50,6 +50,10 @@ struct OnboardingData: Codable, Hashable {
     var recommendedPlan: Plan?
     var selectedPlan: Plan?
     var startDate = Date()
+    /// Max heart rate the user entered (e.g. from a lab or race test).
+    /// When set it replaces the 220 − age estimate everywhere. Optional so
+    /// data saved before this field still decodes.
+    var maxHROverride: Int? = nil
     
     var isComplete: Bool {
         return goal != nil &&
@@ -67,6 +71,7 @@ struct OnboardingData: Codable, Hashable {
 enum OnboardingStep: String, CaseIterable {
     case personalInfo = "Personal Info"
     case whichDays = "Which Days"
+    case goal = "Goal"
     case personalBest = "Personal Best"
     case chooseStartDate = "Choose Start Date"
     
@@ -76,7 +81,7 @@ enum OnboardingStep: String, CaseIterable {
 extension OnboardingStep {
     var usesProgress: Bool {
         switch self {
-        case .whichDays, .personalInfo, .personalBest, .chooseStartDate:
+        case .whichDays, .goal, .personalInfo, .personalBest, .chooseStartDate:
             return true
         default:
             return false

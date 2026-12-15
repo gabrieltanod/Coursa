@@ -35,6 +35,8 @@ final class SettingsViewModel: ObservableObject {
     enum ActiveSheet: Identifiable {
         case privacy
         case healthConnected
+        case reminders
+        case maxHeartRate
         
         var id: String { String(describing: self) }
     }
@@ -61,6 +63,20 @@ final class SettingsViewModel: ObservableObject {
     
     func openPrivacyNotes() {
         activeSheet = .privacy
+    }
+
+    func openReminders() { activeSheet = .reminders }
+    func openMaxHeartRate() { activeSheet = .maxHeartRate }
+
+    var remindersSubtitle: String {
+        let s = RunReminders.load()
+        return s.enabled ? "On run days at \(s.timeText)." : "Get a nudge on run days."
+    }
+
+    var maxHeartRateSubtitle: String {
+        let o = OnboardingStore.load()
+        let bpm = Int(TRIMP.maxHeartRate(for: o))
+        return o?.maxHROverride != nil ? "Custom: \(bpm) bpm." : "Estimated: \(bpm) bpm. Tap to set yours."
     }
     
     private func requestHealthKitAuthorization() {

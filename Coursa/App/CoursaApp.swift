@@ -5,6 +5,7 @@
 //  Created by Gabriel Tanod on 13/10/25.
 //
 
+import Combine
 import SwiftUI
 
 @main
@@ -50,6 +51,10 @@ struct CoursaApp: App {
                 .onAppear {
                     print("📱 App: Attaching PlanSessionStore to SyncService")
                     SyncService.shared.attach(planSession: planSession)
+                }
+                .onReceive(planSession.$generatedPlan.debounce(for: .seconds(1), scheduler: RunLoop.main)) { plan in
+                    // Run-day reminders follow the plan.
+                    Task { await RunReminders.reschedule(plan: plan) }
                 }
                 .onChange(of: scenePhase) { phase in
                     // Complete runs whose watch summary got lost, from Health.

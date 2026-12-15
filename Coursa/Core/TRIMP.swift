@@ -127,6 +127,16 @@ enum TRIMP {
         return Double(220 - age)
     }
     
+    /// The one max heart rate the app uses: the user's own value when they
+    /// set one, otherwise 220 − age (200 when age is unknown). Zones, TRIMP
+    /// and the watch all go through this, so they agree.
+    static func maxHeartRate(for onboarding: OnboardingData?) -> Double {
+        if let custom = onboarding?.maxHROverride, (120...230).contains(custom) {
+            return Double(custom)
+        }
+        return maxHeartRate(fromAge: onboarding?.personalInfo.age ?? 0)
+    }
+
     /// Convert gender string from PersonalInfo to TRIMPGender enum.
     /// - Parameter genderString: Gender string (e.g., "Male", "Female")
     /// - Returns: TRIMPGender enum value
@@ -145,10 +155,9 @@ enum TRIMP {
     static func totalTRIMPUsingDefaults(for runs: [ScheduledRun]) -> Double {
         // Try to load user's onboarding data
         if let onboardingData = OnboardingStore.load() {
-            let age = onboardingData.personalInfo.age
             let genderString = onboardingData.personalInfo.gender
             
-            let userMaxHR = maxHeartRate(fromAge: age)
+            let userMaxHR = maxHeartRate(for: onboardingData)
             let userGender = gender(from: genderString)
             
             return totalTRIMP(for: runs, maxHR: userMaxHR, gender: userGender)

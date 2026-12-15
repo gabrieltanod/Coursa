@@ -51,6 +51,24 @@ struct SettingsView: View {
                     }
 
                     SettingsCard(
+                        icon: Image(systemName: "bell.badge"),
+                        iconBackground: Color.white.opacity(0.12),
+                        title: "Run Reminders",
+                        subtitle: viewModel.remindersSubtitle
+                    ) {
+                        viewModel.openReminders()
+                    }
+
+                    SettingsCard(
+                        icon: Image(systemName: "waveform.path.ecg"),
+                        iconBackground: Color.white.opacity(0.12),
+                        title: "Max Heart Rate",
+                        subtitle: viewModel.maxHeartRateSubtitle
+                    ) {
+                        viewModel.openMaxHeartRate()
+                    }
+
+                    SettingsCard(
                         icon: Image(systemName: "list.bullet.rectangle"),
                         iconBackground: Color.white.opacity(0.12),
                         title: "Privacy Notes",
@@ -179,6 +197,14 @@ struct SettingsView: View {
             case .healthConnected:
                 HealthKitConnectedView()
                     .presentationDetents([.medium, .large])
+            case .reminders:
+                RemindersSheet()
+                    .environmentObject(planSession)
+                    .presentationDetents([.medium, .large])
+            case .maxHeartRate:
+                MaxHeartRateSheet()
+                    .environmentObject(planSession)
+                    .presentationDetents([.large])
             }
         }
     }

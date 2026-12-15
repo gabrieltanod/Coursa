@@ -108,8 +108,7 @@ enum PlanAdaptationHelper {
         
         // Get user metrics
         let ob = onboarding ?? OnboardingStore.load()
-        let age = ob?.personalInfo.age ?? 0
-        let maxHR: Double = age > 0 ? Double(220 - age) : 200
+        let maxHR = TRIMP.maxHeartRate(for: ob)
         let gender: TRIMPGender = {
             let g = (ob?.personalInfo.gender ?? "").lowercased()
             return g.hasPrefix("fem") ? .female : .male

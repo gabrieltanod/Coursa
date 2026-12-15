@@ -86,7 +86,7 @@ enum WorkoutRecovery {
 
         let since = Calendar.current.date(byAdding: .day, value: -lookbackDays, to: now)!
         let workouts = await fetchTaggedWorkouts(since: since, healthStore: healthStore)
-        let maxHR = TRIMP.maxHeartRate(fromAge: OnboardingStore.load()?.personalInfo.age ?? 0)
+        let maxHR = TRIMP.maxHeartRate(for: OnboardingStore.load())
 
         for workout in workouts {
             guard let runID = workout.metadata?[runIDMetadataKey] as? String, open.contains(runID) else { continue }

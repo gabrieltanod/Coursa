@@ -219,7 +219,7 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
     ) -> [RunningPlan] {
         let today = Calendar.current.startOfDay(for: now)
         let recPace = PaceRecommendationHelper.calculateRecommendedPace(plan: plan, onboarding: onboarding)
-        let maxHR = onboarding.map { TRIMP.maxHeartRate(fromAge: $0.personalInfo.age) }
+        let maxHR = onboarding.map { TRIMP.maxHeartRate(for: $0) }
         return plan.runs
             .filter { $0.status == .planned && $0.date >= today }
             .sorted { $0.date < $1.date }
@@ -910,7 +910,7 @@ class SyncService: NSObject, WCSessionDelegate, ObservableObject {
                 finalMaxHR = storedHR
             } else if let onboarding = OnboardingStore.load() {
                 // Recalculate if missing from the plan object
-                finalMaxHR = TRIMP.maxHeartRate(fromAge: onboarding.personalInfo.age)
+                finalMaxHR = TRIMP.maxHeartRate(for: onboarding)
             }
         
         let data: [String: Any] = [

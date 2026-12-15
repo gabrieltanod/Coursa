@@ -12,7 +12,7 @@ struct GoalCard: View {
     
     private var maxHeartRate: Double {
         if let onboardingData = OnboardingStore.load() {
-            return TRIMP.maxHeartRate(fromAge: onboardingData.personalInfo.age)
+            return TRIMP.maxHeartRate(for: onboardingData)
         } else {
             return 190.0
         }
